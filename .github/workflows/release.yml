@@ -5,12 +5,7 @@ on:
     branches:
       - main
     paths:
-      - 'bss_companion.py'
-      - 'setup_installer.py'
-      - 'package.ps1'
-      - 'requirements.txt'
-      - 'README.md'
-      - '.github/workflows/release.yml'
+      - 'version.txt'
   workflow_dispatch:
 
 permissions:
@@ -24,6 +19,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Read release version
+        id: version
+        shell: pwsh
+        run: |
+          $version = (Get-Content version.txt -Raw).Trim()
+          "version=$version" >> $env:GITHUB_OUTPUT
       - name: Install build dependencies
         run: python -m pip install -r requirements.txt
       - name: Build app and installer
@@ -32,8 +33,9 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0
-          name: BSS AI Companion v1.0.0
+          tag_name: v${{ steps.version.outputs.version }}
+          name: BSS AI Companion v${{ steps.version.outputs.version }}
           generate_release_notes: true
           overwrite_files: true
           files: dist/BSS AI Companion Setup.exe
+
