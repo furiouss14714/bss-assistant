@@ -29,4 +29,4 @@ python -m pip install -r requirements.txt
 .\package.ps1
 ```
 
-The app and setup executables are written to `dist\`. The GitHub Actions workflow builds the installer and publishes it to a Release when the source changes on `main`.
+The app and setup executables are written to `dist\`. GitHub Actions builds the Windows installer and publishes it to the `v1.0.0` Release when project files change on `main`.
