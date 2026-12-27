@@ -1,9 +1,13 @@
 import base64
 import ctypes
 import ctypes.wintypes
+import hashlib
 import io
 import json
 import os
+import subprocess
+import sys
+import tempfile
 import threading
 import tkinter as tk
 from tkinter import ttk, messagebox
@@ -14,6 +18,7 @@ from PIL import ImageGrab, ImageTk
 
 
 APP_NAME = "BSS AI Companion"
+GITHUB_REPO = "furiouss14714/bss-assistant"
 SETTINGS_PATH = Path(os.getenv("APPDATA", str(Path.home()))) / "BSS AI Companion" / "settings.json"
 BG = "#10151f"
 PANEL = "#171f2d"
@@ -37,6 +42,19 @@ def load_settings():
     return defaults
 
 
+def app_version():
+    root = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
+    for candidate in (root / "version" / "version.txt", root / "version.txt"):
+        try:
+            return candidate.read_text(encoding="utf-8").strip()
+        except OSError:
+            pass
+    return "1.0.0"
+
+
+APP_VERSION = app_version()
+
+
 class Companion(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -57,6 +75,7 @@ class Companion(tk.Tk):
             self.after(300, self._capture_tick)
         else:
             self.after(400, self.permission_dialog)
+        self.after(2500, self.check_for_updates)
 
     def _build(self):
         self.configure(bg=BG)
@@ -114,6 +133,52 @@ class Companion(tk.Tk):
     def _buddy_text(self):
         icon = {"Bee": "🐝", "Firefly": "✨", "Bot": "🤖"}.get(self.settings.get("buddy_type", "Bee"), "🐝")
         return icon + "  " + self.settings.get("buddy_name", "Honey")
+
+    def check_for_updates(self):
+        if not getattr(sys, "frozen", False):
+            return
+        threading.Thread(target=self._check_for_updates_worker, daemon=True).start()
+
+    def _check_for_updates_worker(self):
+        try:
+            response = requests.get(f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest", headers={"Accept": "application/vnd.github+json"}, timeout=20)
+            response.raise_for_status()
+            release = response.json()
+            latest_version = str(release.get("tag_name", "")).removeprefix("v")
+            def version_parts(value):
+                return tuple(int(part) for part in value.split(".") if part.isdigit())
+            if not latest_version or version_parts(latest_version) <= version_parts(APP_VERSION):
+                self.after(0, lambda: self.status.configure(text=f"BSS AI Companion v{APP_VERSION} · up to date"))
+                return
+            asset = next((item for item in release.get("assets", []) if item.get("name", "").lower().endswith("setup.exe")), None)
+            if not asset:
+                return
+            temp_installer = Path(tempfile.gettempdir()) / f"BSS-AI-Companion-Setup-{latest_version}.exe"
+            self.after(0, lambda: self.status.configure(text=f"Update v{latest_version} found · downloading automatically…"))
+            with requests.get(asset["browser_download_url"], stream=True, timeout=(20, 180)) as download:
+                download.raise_for_status()
+                with temp_installer.open("wb") as target:
+                    for block in download.iter_content(chunk_size=1024 * 256):
+                        if block:
+                            target.write(block)
+            digest = asset.get("digest", "")
+            if digest.startswith("sha256:"):
+                actual = hashlib.sha256(temp_installer.read_bytes()).hexdigest()
+                if actual.lower() != digest.split(":", 1)[1].lower():
+                    temp_installer.unlink(missing_ok=True)
+                    raise RuntimeError("The downloaded update failed its SHA-256 check.")
+            self.after(0, lambda: self._launch_update(temp_installer, latest_version))
+        except Exception:
+            self.after(0, lambda: self.status.configure(text=f"BSS AI Companion v{APP_VERSION} · update check unavailable"))
+
+    def _launch_update(self, installer, latest_version):
+        try:
+            self.status.configure(text=f"Installing v{latest_version} and restarting…")
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            subprocess.Popen([str(installer), "--apply-update", "--wait-for", str(os.getpid())], close_fds=True, creationflags=flags)
+            self.destroy()
+        except Exception as exc:
+            self.status.configure(text=f"Update could not start: {exc}")
 
     def _restyle_tree(self, widget, old, new):
         color_map = {old["bg"]: new["bg"], old["panel"]: new["panel"], old["text"]: new["text"], old["muted"]: new["muted"], old["screen"]: new["screen"], old["entry"]: new["entry"], old["accent"]: new["accent"]}
