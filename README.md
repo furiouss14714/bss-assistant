@@ -1,32 +1,31 @@
 # BSS AI Companion
 
-A Windows desktop sidekick for Bee Swarm Simulator. Ask BSS questions with or without a screenshot, opt in to a live Roblox window preview, and enable automatic AI coach suggestions. It does not control Roblox.
+A Windows desktop companion for Bee Swarm Simulator. It can answer BSS questions without a screenshot, optionally keep a live view of the Roblox window, and give automatic AI coach suggestions while enabled. The companion does not control Roblox.
 
-## Download
+## Install
 
-Get **BSS AI Companion Setup.exe** from the [latest GitHub Release](https://github.com/furiouss14714/bss-assistant/releases/latest). The per-user installer creates Start Menu and optional desktop shortcuts and does not need administrator access.
-
-## Features
-
-- Text-only BSS questions work without screen access.
-- “Allow this session” and “Always allow” keep a live Roblox window preview; screen access can be stopped any time.
-- The optional AI coach checks the current screen about every 25 seconds and posts a suggestion.
-- Choose Midnight, Honey, Sky, or Light themes and customize a Bee, Firefly, or Bot buddy.
-- The app does not click, move, or control Roblox.
+Download and run **BSS AI Companion Setup.exe** from a GitHub Release. The installer is per-user and does not need administrator access. It creates Start Menu and optional desktop shortcuts, and adds an uninstall entry.
 
 ## AI setup
 
-Select Ollama (local) or OpenAI API in AI settings. Ollama needs a vision model such as `llava` for screen questions and AI coach; install it with `ollama pull llava`. Text-only questions do not need a vision model. OpenAI mode requires an API key and may use account credits.
+The app supports a local Ollama model or the OpenAI API. Select the provider in AI settings. Ollama needs a vision capable model such as `llava` for screenshots and AI coach. Text-only questions work without screen access. OpenAI mode requires an API key and may use account credits.
 
-Screenshots are captured locally every two seconds while screen access is on. They are sent to the selected AI only when you ask a screen question or enable AI coach.
+Screen access is opt-in. “Allow this session” lasts until the app closes; “Always allow” persists until screen access is stopped. The app captures the Roblox window every two seconds while access is on. Screenshots are sent to the selected AI only for a question or an enabled AI coach check (about every 25 seconds).
 
-## Build
+## Build on Windows
 
-Install Python 3.12 on Windows, then run:
+Install Python 3.12, then run:
 
 ```powershell
 python -m pip install -r requirements.txt
 .\package.ps1
 ```
 
-The app and setup executables are written to `dist\`. GitHub Actions builds the Windows installer and publishes it to the `v1.0.0` Release when project files change on `main`.
+The two executables are written to `dist\`.
+
+## GitHub releases
+
+The packaged app checks the latest GitHub Release when it starts. New installers download in the background; the companion applies the update and relaunches. It verifies the installer's SHA-256 digest when GitHub provides one.
+
+To publish a new version, update `version.txt`, commit, and push it to `main`. The included GitHub Actions workflow builds and publishes that version. Source changes alone do not publish a release.
+
