@@ -9,6 +9,7 @@ on:
       - 'setup_installer.py'
       - 'package.ps1'
       - 'requirements.txt'
+      - 'README.md'
       - '.github/workflows/release.yml'
   workflow_dispatch:
 
@@ -36,4 +37,3 @@ jobs:
           generate_release_notes: true
           overwrite_files: true
           files: dist/BSS AI Companion Setup.exe
-
