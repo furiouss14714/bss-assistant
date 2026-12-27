@@ -1,0 +1,356 @@
+import base64
+import ctypes
+import ctypes.wintypes
+import io
+import json
+import os
+import threading
+import tkinter as tk
+from tkinter import ttk, messagebox
+from pathlib import Path
+
+import requests
+from PIL import ImageGrab, ImageTk
+
+
+APP_NAME = "BSS AI Companion"
+SETTINGS_PATH = Path(os.getenv("APPDATA", str(Path.home()))) / "BSS AI Companion" / "settings.json"
+BG = "#10151f"
+PANEL = "#171f2d"
+FG = "#edf2fa"
+MUTED = "#9eacc1"
+ACCENT = "#72d7b3"
+THEMES = {
+    "Midnight": {"bg": "#10151f", "panel": "#171f2d", "text": "#edf2fa", "muted": "#9eacc1", "screen": "#0e131c", "entry": "#222c3c", "accent": "#286b5a"},
+    "Honey": {"bg": "#17130c", "panel": "#292113", "text": "#fff4d6", "muted": "#cbbd94", "screen": "#100e08", "entry": "#3a2d18", "accent": "#a16a17"},
+    "Sky": {"bg": "#0c1720", "panel": "#142635", "text": "#e9f7ff", "muted": "#a5bdcc", "screen": "#09131a", "entry": "#203849", "accent": "#2875a1"},
+    "Light": {"bg": "#eaf0f5", "panel": "#ffffff", "text": "#172332", "muted": "#5b6b7d", "screen": "#f4f7fa", "entry": "#e4ebf2", "accent": "#28795f"},
+}
+
+
+def load_settings():
+    defaults = {"provider": "Ollama (local)", "ollama_url": "http://localhost:11434", "ollama_model": "llava:7b", "openai_model": "gpt-4o-mini", "openai_key": "", "screen_always_allow": False, "theme": "Midnight", "buddy_type": "Bee", "buddy_name": "Honey"}
+    try:
+        defaults.update(json.loads(SETTINGS_PATH.read_text(encoding="utf-8")))
+    except Exception:
+        pass
+    return defaults
+
+
+class Companion(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title(APP_NAME)
+        self.geometry("820x700")
+        self.minsize(650, 560)
+        self.configure(bg=BG)
+        self.settings = load_settings()
+        self.history = []
+        self.screenshot = None
+        self.preview_ref = None
+        self.coach_active = False
+        self.pending_coach = False
+        self.capture_active = bool(self.settings.get("screen_always_allow", False))
+        self._set_palette(self.settings.get("theme", "Midnight"))
+        self._build()
+        if self.capture_active:
+            self.after(300, self._capture_tick)
+        else:
+            self.after(400, self.permission_dialog)
+
+    def _build(self):
+        self.configure(bg=BG)
+        style = ttk.Style(self)
+        style.theme_use("clam")
+        style.configure("TCombobox", fieldbackground=PANEL, background=PANEL, foreground=FG, arrowcolor=FG)
+        top = tk.Frame(self, bg=BG, padx=22, pady=18)
+        top.pack(fill="x")
+        tk.Label(top, text="BSS AI Companion", bg=BG, fg=FG, font=("Segoe UI", 20, "bold")).pack(side="left")
+        self.buddy_label = tk.Label(top, text=self._buddy_text(), bg=BG, fg=ACCENT, font=("Segoe UI", 11, "bold"))
+        self.buddy_label.pack(side="left", padx=16)
+        tk.Button(top, text="AI settings", command=self.settings_dialog, bg=PANEL, fg=FG, relief="flat", padx=12, pady=7, activebackground="#243044").pack(side="right")
+        tk.Label(self, text="Your BSS sidekick for live screen tips and game questions.", bg=BG, fg=MUTED, wraplength=760, justify="left", padx=24).pack(anchor="w")
+
+        body = tk.Frame(self, bg=BG, padx=22, pady=14)
+        body.pack(fill="both", expand=True)
+        left = tk.Frame(body, bg=PANEL, width=280)
+        left.pack(side="left", fill="y", padx=(0, 14))
+        left.pack_propagate(False)
+        tk.Label(left, text="SCREEN SNAPSHOT", bg=PANEL, fg=MUTED, font=("Segoe UI", 9, "bold")).pack(anchor="w", padx=14, pady=(14, 8))
+        self.preview = tk.Label(left, text="Screen access is off\n\nTurn it on to show\nthe Roblox window here.", bg="#0e131c", fg=MUTED, justify="center")
+        self.preview.pack(fill="both", expand=True, padx=12, pady=(0, 10))
+        self.access_button = tk.Button(left, text="Stop screen access" if self.capture_active else "Allow screen access", command=self.capture, bg="#236b59", fg="white", relief="flat", font=("Segoe UI", 10, "bold"), pady=10)
+        self.access_button.pack(fill="x", padx=12, pady=(0, 12))
+        self.coach_button = tk.Button(left, text="Turn AI coach on", command=self.toggle_coach, bg=PANEL, fg=FG, relief="flat", font=("Segoe UI", 10, "bold"), pady=9)
+        self.coach_button.pack(fill="x", padx=12, pady=(0, 10))
+        self.suggestion = tk.Label(left, text="AI coach is off. It checks the game every 25 seconds when on. OpenAI mode may use API credits.", bg=PANEL, fg=MUTED, wraplength=240, justify="left", padx=12, pady=10)
+        self.suggestion.pack(fill="x", padx=12, pady=(0, 12))
+
+        right = tk.Frame(body, bg=PANEL)
+        right.pack(side="left", fill="both", expand=True)
+        tk.Label(right, text="CHAT", bg=PANEL, fg=MUTED, font=("Segoe UI", 9, "bold")).pack(anchor="w", padx=14, pady=(14, 8))
+        self.chat = tk.Text(right, bg="#0e131c", fg=FG, insertbackground=FG, relief="flat", wrap="word", padx=12, pady=10, font=("Segoe UI", 10), state="disabled")
+        self.chat.pack(fill="both", expand=True, padx=12)
+        self.chat.tag_configure("you", foreground=ACCENT, font=("Segoe UI", 10, "bold"))
+        self.chat.tag_configure("ai", foreground="#8bc7ff", font=("Segoe UI", 10, "bold"))
+        self.chat.tag_configure("body", foreground=FG, spacing3=9)
+        self._append("AI", "Ask anything about BSS, with or without screen access. Turn on AI coach for automatic suggestions from your live game screen.")
+        entryrow = tk.Frame(right, bg=PANEL)
+        entryrow.pack(fill="x", padx=12, pady=12)
+        self.entry = tk.Entry(entryrow, bg="#222c3c", fg=FG, insertbackground=FG, relief="flat", font=("Segoe UI", 10))
+        self.entry.pack(side="left", fill="x", expand=True, ipady=10, padx=(0, 8))
+        self.entry.bind("<Return>", lambda _e: self.ask())
+        self.send = tk.Button(entryrow, text="Ask AI", command=self.ask, bg="#266e5b", fg="white", relief="flat", padx=16, pady=8)
+        self.send.pack(side="right")
+        self.status = tk.Label(self, text="Screen access off · AI coach off", bg=BG, fg=MUTED, anchor="w", padx=24, pady=8)
+        self.status.pack(fill="x", side="bottom")
+
+    def _set_palette(self, theme):
+        global BG, PANEL, FG, MUTED, ACCENT
+        palette = THEMES.get(theme, THEMES["Midnight"])
+        BG, PANEL, FG, MUTED, ACCENT = palette["bg"], palette["panel"], palette["text"], palette["muted"], palette["accent"]
+        self.palette = palette
+
+    def _buddy_text(self):
+        icon = {"Bee": "🐝", "Firefly": "✨", "Bot": "🤖"}.get(self.settings.get("buddy_type", "Bee"), "🐝")
+        return icon + "  " + self.settings.get("buddy_name", "Honey")
+
+    def _restyle_tree(self, widget, old, new):
+        color_map = {old["bg"]: new["bg"], old["panel"]: new["panel"], old["text"]: new["text"], old["muted"]: new["muted"], old["screen"]: new["screen"], old["entry"]: new["entry"], old["accent"]: new["accent"]}
+        for option in ("background", "foreground", "insertbackground", "activebackground"):
+            try:
+                value = widget.cget(option)
+                if value in color_map:
+                    widget.configure(**{option: color_map[value]})
+            except tk.TclError:
+                pass
+        for child in widget.winfo_children():
+            self._restyle_tree(child, old, new)
+        try:
+            if widget is self.chat:
+                widget.tag_configure("you", foreground=new["accent"])
+                widget.tag_configure("body", foreground=new["text"])
+        except (AttributeError, tk.TclError):
+            pass
+
+    def _append(self, who, text):
+        self.chat.configure(state="normal")
+        self.chat.insert("end", who + "\n", "ai" if who == "AI" else "you")
+        self.chat.insert("end", text + "\n\n", "body")
+        self.chat.see("end")
+        self.chat.configure(state="disabled")
+
+    def capture(self):
+        if self.capture_active:
+            self.capture_active = False
+            self.settings["screen_always_allow"] = False
+            try:
+                SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+                SETTINGS_PATH.write_text(json.dumps(self.settings, indent=2), encoding="utf-8")
+            except OSError:
+                pass
+            self.access_button.configure(text="Allow screen access")
+            self.status.configure(text="Screen access stopped · no game controls")
+        else:
+            self.permission_dialog()
+
+    def toggle_coach(self):
+        if self.coach_active:
+            self.coach_active = False
+            self.coach_button.configure(text="Turn AI coach on")
+            self.suggestion.configure(text="AI coach is off. It checks the game every 25 seconds when on. OpenAI mode may use API credits.")
+            self.status.configure(text="AI coach off · screen access " + ("on" if self.capture_active else "off"))
+            return
+        if not self.capture_active:
+            self.pending_coach = True
+            self.permission_dialog()
+            return
+        self._start_coach()
+
+    def _start_coach(self):
+        self.pending_coach = False
+        self.coach_active = True
+        self.coach_button.configure(text="Turn AI coach off")
+        self.suggestion.configure(text="Coach is watching the live preview and will suggest a next step automatically.")
+        self.status.configure(text="AI coach on · checking the live BSS screen every 25 seconds")
+        self.after(1000, self._coach_tick)
+
+    def _coach_tick(self):
+        if not self.coach_active:
+            return
+        image = self.screenshot.copy() if self.screenshot is not None else None
+        if image is None:
+            self.status.configure(text="AI coach on · waiting for the Roblox window")
+            self.after(2000, self._coach_tick)
+            return
+        question = "Give one short, useful next-step suggestion for my current Bee Swarm Simulator situation based on this screen. If the screen does not show enough, ask one brief follow-up question."
+        threading.Thread(target=self._request_ai, args=(question, image, "coach"), daemon=True).start()
+        self.after(25000, self._coach_tick)
+
+    def permission_dialog(self):
+        win = tk.Toplevel(self)
+        win.title("Screen access")
+        win.configure(bg=BG)
+        win.resizable(False, False)
+        win.transient(self)
+        win.grab_set()
+        tk.Label(win, text="Allow screen access?", bg=BG, fg=FG, font=("Segoe UI", 15, "bold")).pack(anchor="w", padx=20, pady=(18, 8))
+        tk.Label(win, text="The companion will keep a live view of the Roblox window while access is on. It sends a screenshot to the selected AI only when you click Ask AI. You can stop access any time.", bg=BG, fg=MUTED, wraplength=430, justify="left").pack(anchor="w", padx=20, pady=(0, 16))
+        buttons = tk.Frame(win, bg=BG)
+        buttons.pack(fill="x", padx=20, pady=(0, 18))
+        def allow(always=False):
+            self.capture_active = True
+            if always:
+                self.settings["screen_always_allow"] = True
+                SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+                SETTINGS_PATH.write_text(json.dumps(self.settings, indent=2), encoding="utf-8")
+            self.access_button.configure(text="Stop screen access")
+            self.status.configure(text="Live screen access on · AI receives a screenshot only when you ask")
+            win.destroy()
+            self._capture_tick()
+            if self.pending_coach:
+                self._start_coach()
+        tk.Button(buttons, text="Not now", command=win.destroy, bg=PANEL, fg=FG, relief="flat", padx=12, pady=8).pack(side="left")
+        tk.Button(buttons, text="Allow this session", command=lambda: allow(False), bg="#286b5a", fg="white", relief="flat", padx=12, pady=8).pack(side="right", padx=(8, 0))
+        tk.Button(buttons, text="Always allow", command=lambda: allow(True), bg="#286b5a", fg="white", relief="flat", padx=12, pady=8).pack(side="right")
+
+    def _find_roblox_window(self):
+        user32 = ctypes.windll.user32
+        found = []
+        enum_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)
+        def visit(hwnd, _lparam):
+            if user32.IsWindowVisible(hwnd):
+                title = ctypes.create_unicode_buffer(512)
+                user32.GetWindowTextW(hwnd, title, 512)
+                if "roblox" in title.value.lower():
+                    found.append((hwnd, title.value))
+                    return False
+            return True
+        user32.EnumWindows(enum_type(visit), 0)
+        return found[0] if found else (None, "")
+
+    def _capture_tick(self):
+        if not self.capture_active:
+            return
+        try:
+            user32 = ctypes.windll.user32
+            hwnd, title = self._find_roblox_window()
+            if not hwnd:
+                self.status.configure(text="Waiting for the Roblox window · screen access is on")
+                self.after(2000, self._capture_tick)
+                return
+            rect = ctypes.wintypes.RECT()
+            if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                self.status.configure(text="Could not read Roblox window · screen access is on")
+                self.after(2000, self._capture_tick)
+                return
+            self.screenshot = ImageGrab.grab(bbox=(rect.left, rect.top, rect.right, rect.bottom), all_screens=True)
+            preview = self.screenshot.copy()
+            preview.thumbnail((250, 390))
+            self.preview_ref = ImageTk.PhotoImage(preview)
+            self.preview.configure(image=self.preview_ref, text="")
+            self.status.configure(text=f"Live screen access on · Roblox window refreshed · AI receives image only when you ask")
+        except Exception as e:
+            self.status.configure(text=f"Screen capture issue: {e}")
+        if self.capture_active:
+            self.after(2000, self._capture_tick)
+
+    def ask(self):
+        question = self.entry.get().strip()
+        if not question:
+            return
+        self.entry.delete(0, "end")
+        self._append("You", question)
+        self.send.configure(state="disabled")
+        self.status.configure(text="Thinking…")
+        image = self.screenshot.copy() if self.screenshot is not None and self.capture_active else None
+        threading.Thread(target=self._request_ai, args=(question, image, "chat"), daemon=True).start()
+
+    def _request_ai(self, question, image=None, source="chat"):
+        try:
+            prompt = "You are a friendly, practical Bee Swarm Simulator companion. Answer questions about BSS strategy, quests, fields, bugs, bees, items, and progression. If a game screenshot is attached, use it for context and say when something is unclear instead of guessing. If no screenshot is attached, answer from general BSS knowledge and mention uncertainty when details may have changed. Never claim to control the game. User: " + question
+            encoded = None
+            if image is not None:
+                image.thumbnail((1280, 1280))
+                buff = io.BytesIO()
+                image.save(buff, format="JPEG", quality=82)
+                encoded = base64.b64encode(buff.getvalue()).decode("ascii")
+            if self.settings["provider"] == "OpenAI API":
+                key = self.settings.get("openai_key", "").strip()
+                if not key:
+                    raise RuntimeError("Add an OpenAI API key in AI settings, or switch to Ollama (local).")
+                content = [{"type": "text", "text": prompt}]
+                if encoded:
+                    content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + encoded}})
+                r = requests.post("https://api.openai.com/v1/chat/completions", headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"}, json={"model": self.settings.get("openai_model", "gpt-4o-mini"), "messages": [{"role": "user", "content": content}]}, timeout=90)
+                r.raise_for_status()
+                answer = r.json()["choices"][0]["message"]["content"]
+            else:
+                base = self.settings.get("ollama_url", "http://localhost:11434").rstrip("/")
+                msg = {"role": "user", "content": prompt}
+                if encoded:
+                    msg["images"] = [encoded]
+                r = requests.post(base + "/api/chat", json={"model": self.settings.get("ollama_model", "llava:7b"), "stream": False, "messages": [msg]}, timeout=180)
+                r.raise_for_status()
+                answer = r.json()["message"]["content"]
+        except requests.exceptions.ConnectionError:
+            answer = "I couldn't connect to the selected AI. For Ollama, start Ollama and install a vision model such as llava; for OpenAI, check your internet connection and API key."
+        except requests.exceptions.HTTPError as e:
+            details = e.response.text[:500] if e.response is not None else str(e)
+            answer = "The AI service returned an error: " + details
+        except Exception as e:
+            answer = str(e)
+        self.after(0, lambda: self._finish(answer, source))
+
+    def _finish(self, answer, source="chat"):
+        if source == "coach":
+            self.suggestion.configure(text=answer)
+            self._append("Coach", answer)
+        else:
+            self._append("AI", answer)
+            self.send.configure(state="normal")
+        self.status.configure(text=("AI coach on · next screen suggestion in about 25 seconds" if self.coach_active else "Ready · " + ("screen access on" if self.capture_active else "text questions work without screen access")))
+
+    def settings_dialog(self):
+        win = tk.Toplevel(self)
+        win.title("AI settings")
+        win.configure(bg=BG)
+        win.resizable(False, False)
+        win.transient(self)
+        win.grab_set()
+        vals = {}
+        rows = [("provider", "AI provider", self.settings["provider"]), ("ollama_url", "Ollama URL", self.settings["ollama_url"]), ("ollama_model", "Ollama model", self.settings["ollama_model"]), ("openai_model", "OpenAI model", self.settings["openai_model"]), ("openai_key", "OpenAI API key", self.settings["openai_key"]), ("theme", "Theme", self.settings.get("theme", "Midnight")), ("buddy_type", "Buddy", self.settings.get("buddy_type", "Bee")), ("buddy_name", "Buddy name", self.settings.get("buddy_name", "Honey"))]
+        for i, (key, label, value) in enumerate(rows):
+            tk.Label(win, text=label, bg=BG, fg=FG).grid(row=i, column=0, sticky="w", padx=14, pady=8)
+            if key == "provider":
+                v = tk.StringVar(value=value)
+                w = ttk.Combobox(win, textvariable=v, values=["Ollama (local)", "OpenAI API"], state="readonly", width=34)
+            elif key == "theme":
+                v = tk.StringVar(value=value)
+                w = ttk.Combobox(win, textvariable=v, values=list(THEMES), state="readonly", width=34)
+            elif key == "buddy_type":
+                v = tk.StringVar(value=value)
+                w = ttk.Combobox(win, textvariable=v, values=["Bee", "Firefly", "Bot"], state="readonly", width=34)
+            else:
+                v = tk.StringVar(value=value)
+                w = tk.Entry(win, textvariable=v, width=38, bg=PANEL, fg=FG, insertbackground=FG, relief="flat", show="•" if key == "openai_key" else "")
+            w.grid(row=i, column=1, padx=14, pady=8)
+            vals[key] = v
+        tk.Label(win, text="Ollama needs a vision model for screen questions and AI coach (for example: ollama pull llava). Text questions work without screen access.", bg=BG, fg=MUTED, wraplength=470, justify="left").grid(row=len(rows), column=0, columnspan=2, sticky="w", padx=14, pady=8)
+        def save():
+            old_palette = self.palette.copy()
+            self.settings.update({key: var.get().strip() for key, var in vals.items()})
+            self._set_palette(self.settings.get("theme", "Midnight"))
+            self._restyle_tree(self, old_palette, self.palette)
+            self.buddy_label.configure(text=self._buddy_text())
+            style = ttk.Style(self)
+            style.configure("TCombobox", fieldbackground=PANEL, background=PANEL, foreground=FG, arrowcolor=FG)
+            SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+            SETTINGS_PATH.write_text(json.dumps(self.settings, indent=2), encoding="utf-8")
+            win.destroy()
+        tk.Button(win, text="Save settings", command=save, bg="#266e5b", fg="white", relief="flat", padx=16, pady=8).grid(row=len(rows)+1, column=1, sticky="e", padx=14, pady=14)
+
+
+if __name__ == "__main__":
+    Companion().mainloop()
+
