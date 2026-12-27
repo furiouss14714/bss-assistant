@@ -1,4 +1,6 @@
 import os
+import ctypes
+import subprocess
 import shutil
 import sys
 import tkinter as tk
@@ -10,7 +12,6 @@ import winreg
 
 
 APP_NAME = "BSS AI Companion"
-VERSION = "1.0.0"
 INSTALL_DIR = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / "Programs" / APP_NAME
 START_MENU = Path(os.getenv("APPDATA", str(Path.home()))) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / APP_NAME
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\BSSAICompanion"
@@ -19,6 +20,36 @@ UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\BSSAICompa
 def resource_path(relative):
     root = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
     return root / relative
+
+
+def installer_version():
+    try:
+        return resource_path(Path("version") / "version.txt").read_text(encoding="utf-8").strip()
+    except OSError:
+        return "1.0.0"
+
+
+VERSION = installer_version()
+
+
+def apply_update(wait_pid):
+    if wait_pid:
+        handle = ctypes.windll.kernel32.OpenProcess(0x00100000, False, int(wait_pid))
+        if handle:
+            ctypes.windll.kernel32.WaitForSingleObject(handle, 0xFFFFFFFF)
+            ctypes.windll.kernel32.CloseHandle(handle)
+    source = resource_path(Path("app") / "BSS AI Companion.exe")
+    if not source.exists():
+        raise FileNotFoundError("The update installer does not contain the app file.")
+    INSTALL_DIR.mkdir(parents=True, exist_ok=True)
+    app_path = INSTALL_DIR / "BSS AI Companion.exe"
+    shutil.copy2(source, app_path)
+    try:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY) as key:
+            winreg.SetValueEx(key, "DisplayVersion", 0, winreg.REG_SZ, VERSION)
+    except OSError:
+        pass
+    os.startfile(app_path)
 
 
 def ps_quote(value):
@@ -113,5 +144,14 @@ Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList @('-N
 
 
 if __name__ == "__main__":
-    Setup().mainloop()
+    if "--apply-update" in sys.argv:
+        pid = None
+        if "--wait-for" in sys.argv:
+            try:
+                pid = sys.argv[sys.argv.index("--wait-for") + 1]
+            except IndexError:
+                pass
+        apply_update(pid)
+    else:
+        Setup().mainloop()
 
