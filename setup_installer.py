@@ -4,7 +4,7 @@ import subprocess
 import shutil
 import sys
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 from pathlib import Path
 
 import win32com.client
@@ -41,8 +41,16 @@ def apply_update(wait_pid):
     source = resource_path(Path("app") / "BSS AI Companion.exe")
     if not source.exists():
         raise FileNotFoundError("The update installer does not contain the app file.")
-    INSTALL_DIR.mkdir(parents=True, exist_ok=True)
-    app_path = INSTALL_DIR / "BSS AI Companion.exe"
+    install_dir = INSTALL_DIR
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY) as key:
+            saved_path, _ = winreg.QueryValueEx(key, "InstallLocation")
+            if saved_path:
+                install_dir = Path(saved_path)
+    except OSError:
+        pass
+    install_dir.mkdir(parents=True, exist_ok=True)
+    app_path = install_dir / "BSS AI Companion.exe"
     shutil.copy2(source, app_path)
     try:
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY) as key:
@@ -63,13 +71,19 @@ class Setup(tk.Tk):
         self.geometry("540x390")
         self.resizable(False, False)
         self.configure(bg="#111821")
+        self.install_dir = INSTALL_DIR
         self.protocol("WM_DELETE_WINDOW", self.destroy)
         tk.Label(self, text="Install BSS AI Companion", bg="#111821", fg="#f1f5fa", font=("Segoe UI", 20, "bold")).pack(anchor="w", padx=28, pady=(26, 6))
         tk.Label(self, text="A desktop sidekick for Bee Swarm Simulator", bg="#111821", fg="#a7b5c5", font=("Segoe UI", 10)).pack(anchor="w", padx=30)
         card = tk.Frame(self, bg="#1a2531", padx=18, pady=16)
         card.pack(fill="x", padx=28, pady=24)
         tk.Label(card, text="Installs for your Windows account", bg="#1a2531", fg="#f1f5fa", font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        tk.Label(card, text=str(INSTALL_DIR), bg="#1a2531", fg="#a7b5c5", wraplength=450, justify="left").pack(anchor="w", pady=(8, 14))
+        tk.Label(card, text="Install folder", bg="#1a2531", fg="#a7b5c5").pack(anchor="w", pady=(8, 5))
+        path_row = tk.Frame(card, bg="#1a2531")
+        path_row.pack(fill="x", pady=(0, 12))
+        self.install_path = tk.StringVar(value=str(self.install_dir))
+        tk.Entry(path_row, textvariable=self.install_path, bg="#101821", fg="#f1f5fa", insertbackground="#f1f5fa", relief="flat").pack(side="left", fill="x", expand=True, ipady=7, padx=(0, 8))
+        tk.Button(path_row, text="Browse…", command=self.browse_install_dir, bg="#263545", fg="#f1f5fa", relief="flat", padx=10, pady=5).pack(side="right")
         self.desktop = tk.BooleanVar(value=True)
         tk.Checkbutton(card, text="Add a desktop shortcut", variable=self.desktop, bg="#1a2531", fg="#f1f5fa", activebackground="#1a2531", activeforeground="#f1f5fa", selectcolor="#263545").pack(anchor="w")
         self.progress = ttk.Progressbar(self, mode="indeterminate", length=480)
@@ -81,6 +95,11 @@ class Setup(tk.Tk):
         tk.Button(row, text="Cancel", command=self.destroy, bg="#263545", fg="#f1f5fa", relief="flat", padx=16, pady=9).pack(side="right")
         self.install_button = tk.Button(row, text="Install", command=self.install, bg="#267e63", fg="white", relief="flat", padx=22, pady=9, font=("Segoe UI", 10, "bold"))
         self.install_button.pack(side="right", padx=(0, 8))
+
+    def browse_install_dir(self):
+        selected = filedialog.askdirectory(parent=self, title="Choose installation folder", initialdir=self.install_path.get() or str(INSTALL_DIR), mustexist=False)
+        if selected:
+            self.install_path.set(selected)
 
     def shortcut(self, path, target, args="", icon=None):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -101,8 +120,12 @@ class Setup(tk.Tk):
             source = resource_path(Path("app") / "BSS AI Companion.exe")
             if not source.exists():
                 raise FileNotFoundError("The app payload is missing from this installer.")
-            INSTALL_DIR.mkdir(parents=True, exist_ok=True)
-            app_path = INSTALL_DIR / "BSS AI Companion.exe"
+            path_value = self.install_path.get().strip()
+            if not path_value:
+                raise ValueError("Choose an installation folder first.")
+            self.install_dir = Path(path_value).expanduser()
+            self.install_dir.mkdir(parents=True, exist_ok=True)
+            app_path = self.install_dir / "BSS AI Companion.exe"
             shutil.copy2(source, app_path)
             self.shortcut(START_MENU / "BSS AI Companion.lnk", app_path, icon=app_path)
             if self.desktop.get():
@@ -110,7 +133,7 @@ class Setup(tk.Tk):
                 self.shortcut(desktop / "BSS AI Companion.lnk", app_path, icon=app_path)
             self.create_uninstaller()
             with winreg.CreateKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY) as key:
-                values = {"DisplayName": APP_NAME, "DisplayVersion": VERSION, "Publisher": "BSS AI Companion", "InstallLocation": str(INSTALL_DIR), "DisplayIcon": str(app_path), "UninstallString": f'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "{INSTALL_DIR / "uninstall.ps1"}"', "NoModify": 1, "NoRepair": 1}
+                values = {"DisplayName": APP_NAME, "DisplayVersion": VERSION, "Publisher": "BSS AI Companion", "InstallLocation": str(self.install_dir), "DisplayIcon": str(app_path), "UninstallString": f'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "{self.install_dir / "uninstall.ps1"}"', "NoModify": 1, "NoRepair": 1}
                 for name, value in values.items():
                     winreg.SetValueEx(key, name, 0, winreg.REG_DWORD if isinstance(value, int) else winreg.REG_SZ, value)
             self.progress.stop()
@@ -125,8 +148,8 @@ class Setup(tk.Tk):
             messagebox.showerror("Install failed", str(exc), parent=self)
 
     def create_uninstaller(self):
-        uninstaller = INSTALL_DIR / "uninstall.ps1"
-        install_ps = ps_quote(INSTALL_DIR)
+        uninstaller = self.install_dir / "uninstall.ps1"
+        install_ps = ps_quote(self.install_dir)
         start_menu_ps = ps_quote(START_MENU)
         desktop_ps = ps_quote(Path(os.getenv("USERPROFILE", str(Path.home()))) / "Desktop" / "BSS AI Companion.lnk")
         key_ps = ps_quote("HKCU:\\" + UNINSTALL_KEY)
