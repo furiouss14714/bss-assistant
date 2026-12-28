@@ -34,7 +34,7 @@ THEMES = {
 
 
 def load_settings():
-    defaults = {"provider": "Ollama (local)", "ollama_url": "http://localhost:11434", "ollama_model": "llava:7b", "openai_model": "gpt-4o-mini", "openai_key": "", "screen_always_allow": False, "theme": "Midnight", "buddy_type": "Bee", "buddy_name": "Honey"}
+    defaults = {"provider": "Ollama (local)", "ollama_url": "http://localhost:11434", "ollama_model": "llava:7b", "openai_model": "gpt-4o-mini", "openai_key": "", "screen_always_allow": False, "screen_fps": 30, "coach_interval_seconds": 15, "speech_enabled": False, "theme": "Midnight", "buddy_type": "Bee", "buddy_name": "Honey"}
     try:
         defaults.update(json.loads(SETTINGS_PATH.read_text(encoding="utf-8")))
     except Exception:
@@ -67,7 +67,12 @@ class Companion(tk.Tk):
         self.screenshot = None
         self.preview_ref = None
         self.coach_active = False
+        self.coach_inflight = False
         self.pending_coach = False
+        self.capture_after_id = None
+        self.coach_after_id = None
+        self.speech_enabled = bool(self.settings.get("speech_enabled", False))
+        self.speech_lock = threading.Lock()
         self.capture_active = bool(self.settings.get("screen_always_allow", False))
         self._set_palette(self.settings.get("theme", "Midnight"))
         self._build()
@@ -102,12 +107,16 @@ class Companion(tk.Tk):
         self.access_button.pack(fill="x", padx=12, pady=(0, 12))
         self.coach_button = tk.Button(left, text="Turn AI coach on", command=self.toggle_coach, bg=PANEL, fg=FG, relief="flat", font=("Segoe UI", 10, "bold"), pady=9)
         self.coach_button.pack(fill="x", padx=12, pady=(0, 10))
-        self.suggestion = tk.Label(left, text="AI coach is off. It checks the game every 25 seconds when on. OpenAI mode may use API credits.", bg=PANEL, fg=MUTED, wraplength=240, justify="left", padx=12, pady=10)
+        self.suggestion = tk.Label(left, text="AI coach is off. Set its check interval in AI settings. OpenAI mode may use API credits.", bg=PANEL, fg=MUTED, wraplength=240, justify="left", padx=12, pady=10)
         self.suggestion.pack(fill="x", padx=12, pady=(0, 12))
 
         right = tk.Frame(body, bg=PANEL)
         right.pack(side="left", fill="both", expand=True)
-        tk.Label(right, text="CHAT", bg=PANEL, fg=MUTED, font=("Segoe UI", 9, "bold")).pack(anchor="w", padx=14, pady=(14, 8))
+        chat_header = tk.Frame(right, bg=PANEL)
+        chat_header.pack(fill="x", padx=14, pady=(14, 8))
+        tk.Label(chat_header, text="CHAT", bg=PANEL, fg=MUTED, font=("Segoe UI", 9, "bold")).pack(side="left")
+        self.voice_button = tk.Button(chat_header, text="Read aloud: " + ("On" if self.speech_enabled else "Off"), command=self.toggle_speech, bg=PANEL, fg=FG, relief="flat", padx=8, pady=3)
+        self.voice_button.pack(side="right")
         self.chat = tk.Text(right, bg="#0e131c", fg=FG, insertbackground=FG, relief="flat", wrap="word", padx=12, pady=10, font=("Segoe UI", 10), state="disabled")
         self.chat.pack(fill="both", expand=True, padx=12)
         self.chat.tag_configure("you", foreground=ACCENT, font=("Segoe UI", 10, "bold"))
@@ -180,6 +189,34 @@ class Companion(tk.Tk):
         except Exception as exc:
             self.status.configure(text=f"Update could not start: {exc}")
 
+    def toggle_speech(self):
+        self.speech_enabled = not self.speech_enabled
+        self.settings["speech_enabled"] = self.speech_enabled
+        self.voice_button.configure(text="Read aloud: " + ("On" if self.speech_enabled else "Off"))
+        try:
+            SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+            SETTINGS_PATH.write_text(json.dumps(self.settings, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+
+    def _speak(self, text):
+        if self.speech_enabled and text:
+            threading.Thread(target=self._speak_worker, args=(text,), daemon=True).start()
+
+    def _speak_worker(self, text):
+        try:
+            import pythoncom
+            import win32com.client
+            with self.speech_lock:
+                pythoncom.CoInitialize()
+                try:
+                    voice = win32com.client.Dispatch("SAPI.SpVoice")
+                    voice.Speak(text, 0)
+                finally:
+                    pythoncom.CoUninitialize()
+        except Exception:
+            self.after(0, lambda: self.status.configure(text="Windows speech is unavailable on this device"))
+
     def _restyle_tree(self, widget, old, new):
         color_map = {old["bg"]: new["bg"], old["panel"]: new["panel"], old["text"]: new["text"], old["muted"]: new["muted"], old["screen"]: new["screen"], old["entry"]: new["entry"], old["accent"]: new["accent"]}
         for option in ("background", "foreground", "insertbackground", "activebackground"):
@@ -208,6 +245,12 @@ class Companion(tk.Tk):
     def capture(self):
         if self.capture_active:
             self.capture_active = False
+            if self.capture_after_id is not None:
+                try:
+                    self.after_cancel(self.capture_after_id)
+                except tk.TclError:
+                    pass
+                self.capture_after_id = None
             self.settings["screen_always_allow"] = False
             try:
                 SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -222,8 +265,14 @@ class Companion(tk.Tk):
     def toggle_coach(self):
         if self.coach_active:
             self.coach_active = False
+            if self.coach_after_id is not None:
+                try:
+                    self.after_cancel(self.coach_after_id)
+                except tk.TclError:
+                    pass
+                self.coach_after_id = None
             self.coach_button.configure(text="Turn AI coach on")
-            self.suggestion.configure(text="AI coach is off. It checks the game every 25 seconds when on. OpenAI mode may use API credits.")
+            self.suggestion.configure(text="AI coach is off. It checks at your chosen interval when on. OpenAI mode may use API credits.")
             self.status.configure(text="AI coach off · screen access " + ("on" if self.capture_active else "off"))
             return
         if not self.capture_active:
@@ -237,20 +286,38 @@ class Companion(tk.Tk):
         self.coach_active = True
         self.coach_button.configure(text="Turn AI coach off")
         self.suggestion.configure(text="Coach is watching the live preview and will suggest a next step automatically.")
-        self.status.configure(text="AI coach on · checking the live BSS screen every 25 seconds")
-        self.after(1000, self._coach_tick)
+        self.status.configure(text=f"AI coach on · checking every {self._coach_interval_seconds()} seconds")
+        self._schedule_coach(1000)
 
     def _coach_tick(self):
+        self.coach_after_id = None
         if not self.coach_active:
+            return
+        if self.coach_inflight:
+            self._schedule_coach(self._coach_interval_ms())
             return
         image = self.screenshot.copy() if self.screenshot is not None else None
         if image is None:
             self.status.configure(text="AI coach on · waiting for the Roblox window")
-            self.after(2000, self._coach_tick)
+            self._schedule_coach(self._coach_interval_ms())
             return
         question = "Give one short, useful next-step suggestion for my current Bee Swarm Simulator situation based on this screen. If the screen does not show enough, ask one brief follow-up question."
+        self.coach_inflight = True
         threading.Thread(target=self._request_ai, args=(question, image, "coach"), daemon=True).start()
-        self.after(25000, self._coach_tick)
+        self._schedule_coach(self._coach_interval_ms())
+
+    def _coach_interval_seconds(self):
+        try:
+            return max(5, min(3600, int(self.settings.get("coach_interval_seconds", 15))))
+        except (TypeError, ValueError):
+            return 15
+
+    def _coach_interval_ms(self):
+        return self._coach_interval_seconds() * 1000
+
+    def _schedule_coach(self, delay):
+        if self.coach_active:
+            self.coach_after_id = self.after(delay, self._coach_tick)
 
     def permission_dialog(self):
         win = tk.Toplevel(self)
@@ -270,7 +337,7 @@ class Companion(tk.Tk):
                 SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
                 SETTINGS_PATH.write_text(json.dumps(self.settings, indent=2), encoding="utf-8")
             self.access_button.configure(text="Stop screen access")
-            self.status.configure(text="Live screen access on · AI receives a screenshot only when you ask")
+            self.status.configure(text=f"Live screen access on · {self._screen_fps()} FPS")
             win.destroy()
             self._capture_tick()
             if self.pending_coach:
@@ -295,6 +362,7 @@ class Companion(tk.Tk):
         return found[0] if found else (None, "")
 
     def _capture_tick(self):
+        self.capture_after_id = None
         if not self.capture_active:
             return
         try:
@@ -302,23 +370,30 @@ class Companion(tk.Tk):
             hwnd, title = self._find_roblox_window()
             if not hwnd:
                 self.status.configure(text="Waiting for the Roblox window · screen access is on")
-                self.after(2000, self._capture_tick)
+                self.capture_after_id = self.after(1000, self._capture_tick)
                 return
             rect = ctypes.wintypes.RECT()
             if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
                 self.status.configure(text="Could not read Roblox window · screen access is on")
-                self.after(2000, self._capture_tick)
+                self.capture_after_id = self.after(1000, self._capture_tick)
                 return
             self.screenshot = ImageGrab.grab(bbox=(rect.left, rect.top, rect.right, rect.bottom), all_screens=True)
             preview = self.screenshot.copy()
             preview.thumbnail((250, 390))
             self.preview_ref = ImageTk.PhotoImage(preview)
             self.preview.configure(image=self.preview_ref, text="")
-            self.status.configure(text=f"Live screen access on · Roblox window refreshed · AI receives image only when you ask")
+            self.status.configure(text=f"Live screen access on · {self._screen_fps()} FPS")
         except Exception as e:
             self.status.configure(text=f"Screen capture issue: {e}")
         if self.capture_active:
-            self.after(2000, self._capture_tick)
+            interval = max(1, round(1000 / self._screen_fps()))
+            self.capture_after_id = self.after(interval, self._capture_tick)
+
+    def _screen_fps(self):
+        try:
+            return max(1, min(120, int(self.settings.get("screen_fps", 30))))
+        except (TypeError, ValueError):
+            return 30
 
     def ask(self):
         question = self.entry.get().strip()
@@ -369,12 +444,15 @@ class Companion(tk.Tk):
 
     def _finish(self, answer, source="chat"):
         if source == "coach":
+            self.coach_inflight = False
             self.suggestion.configure(text=answer)
             self._append("Coach", answer)
+            self._speak(answer)
         else:
             self._append("AI", answer)
             self.send.configure(state="normal")
-        self.status.configure(text=("AI coach on · next screen suggestion in about 25 seconds" if self.coach_active else "Ready · " + ("screen access on" if self.capture_active else "text questions work without screen access")))
+            self._speak(answer)
+        self.status.configure(text=(f"AI coach on · next check in {self._coach_interval_seconds()} seconds" if self.coach_active else "Ready · " + ("screen access on" if self.capture_active else "text questions work without screen access")))
 
     def settings_dialog(self):
         win = tk.Toplevel(self)
@@ -384,7 +462,7 @@ class Companion(tk.Tk):
         win.transient(self)
         win.grab_set()
         vals = {}
-        rows = [("provider", "AI provider", self.settings["provider"]), ("ollama_url", "Ollama URL", self.settings["ollama_url"]), ("ollama_model", "Ollama model", self.settings["ollama_model"]), ("openai_model", "OpenAI model", self.settings["openai_model"]), ("openai_key", "OpenAI API key", self.settings["openai_key"]), ("theme", "Theme", self.settings.get("theme", "Midnight")), ("buddy_type", "Buddy", self.settings.get("buddy_type", "Bee")), ("buddy_name", "Buddy name", self.settings.get("buddy_name", "Honey"))]
+        rows = [("provider", "AI provider", self.settings["provider"]), ("ollama_url", "Ollama URL", self.settings["ollama_url"]), ("ollama_model", "Ollama model", self.settings["ollama_model"]), ("openai_model", "OpenAI model", self.settings["openai_model"]), ("openai_key", "OpenAI API key", self.settings["openai_key"]), ("screen_fps", "Screen refresh (FPS)", self.settings.get("screen_fps", 30)), ("coach_interval_seconds", "AI coach interval (seconds)", self.settings.get("coach_interval_seconds", 15)), ("theme", "Theme", self.settings.get("theme", "Midnight")), ("buddy_type", "Buddy", self.settings.get("buddy_type", "Bee")), ("buddy_name", "Buddy name", self.settings.get("buddy_name", "Honey"))]
         for i, (key, label, value) in enumerate(rows):
             tk.Label(win, text=label, bg=BG, fg=FG).grid(row=i, column=0, sticky="w", padx=14, pady=8)
             if key == "provider":
@@ -396,15 +474,27 @@ class Companion(tk.Tk):
             elif key == "buddy_type":
                 v = tk.StringVar(value=value)
                 w = ttk.Combobox(win, textvariable=v, values=["Bee", "Firefly", "Bot"], state="readonly", width=34)
+            elif key in ("screen_fps", "coach_interval_seconds"):
+                v = tk.StringVar(value=str(value))
+                low, high = (1, 120) if key == "screen_fps" else (5, 3600)
+                w = ttk.Spinbox(win, textvariable=v, from_=low, to=high, increment=1, width=34)
             else:
                 v = tk.StringVar(value=value)
                 w = tk.Entry(win, textvariable=v, width=38, bg=PANEL, fg=FG, insertbackground=FG, relief="flat", show="•" if key == "openai_key" else "")
             w.grid(row=i, column=1, padx=14, pady=8)
             vals[key] = v
-        tk.Label(win, text="Ollama needs a vision model for screen questions and AI coach (for example: ollama pull llava). Text questions work without screen access.", bg=BG, fg=MUTED, wraplength=470, justify="left").grid(row=len(rows), column=0, columnspan=2, sticky="w", padx=14, pady=8)
+        tk.Label(win, text="Screen refresh: 1–120 FPS. AI coach interval: 5–3600 seconds. Read aloud uses Windows speech offline and needs no API key. Ollama needs a vision model for screen questions and coach (for example: ollama pull llava).", bg=BG, fg=MUTED, wraplength=470, justify="left").grid(row=len(rows), column=0, columnspan=2, sticky="w", padx=14, pady=8)
         def save():
+            try:
+                new_fps = max(1, min(120, int(vals["screen_fps"].get())))
+                new_coach_interval = max(5, min(3600, int(vals["coach_interval_seconds"].get())))
+            except ValueError:
+                messagebox.showerror("Invalid interval", "Screen refresh must be 1–120 FPS and AI coach interval must be 5–3600 seconds.", parent=win)
+                return
             old_palette = self.palette.copy()
-            self.settings.update({key: var.get().strip() for key, var in vals.items()})
+            self.settings.update({key: var.get().strip() for key, var in vals.items() if key not in ("screen_fps", "coach_interval_seconds")})
+            self.settings["screen_fps"] = new_fps
+            self.settings["coach_interval_seconds"] = new_coach_interval
             self._set_palette(self.settings.get("theme", "Midnight"))
             self._restyle_tree(self, old_palette, self.palette)
             self.buddy_label.configure(text=self._buddy_text())
@@ -413,6 +503,20 @@ class Companion(tk.Tk):
             SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
             SETTINGS_PATH.write_text(json.dumps(self.settings, indent=2), encoding="utf-8")
             win.destroy()
+            if self.capture_active:
+                if self.capture_after_id is not None:
+                    try:
+                        self.after_cancel(self.capture_after_id)
+                    except tk.TclError:
+                        pass
+                self.capture_after_id = self.after(0, self._capture_tick)
+            if self.coach_active:
+                if self.coach_after_id is not None:
+                    try:
+                        self.after_cancel(self.coach_after_id)
+                    except tk.TclError:
+                        pass
+                self._schedule_coach(self._coach_interval_ms())
         tk.Button(win, text="Save settings", command=save, bg="#266e5b", fg="white", relief="flat", padx=16, pady=8).grid(row=len(rows)+1, column=1, sticky="e", padx=14, pady=14)
 
 
