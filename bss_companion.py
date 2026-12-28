@@ -45,9 +45,16 @@ THEMES = {
 
 
 def load_settings():
-    defaults = {"provider": "Ollama (local)", "ollama_url": "http://localhost:11434", "ollama_model": "llava:7b", "openai_model": "gpt-4o-mini", "openai_key": "", "gemini_model": "gemini-3.5-flash-lite", "gemini_key": "", "chat_memory_enabled": True, "chat_memory": [], "speech_input_enabled": False, "speech_input_device": "", "screen_always_allow": False, "screen_fps": 30, "coach_interval_seconds": 15, "speech_enabled": False, "theme": "Midnight", "buddy_type": "Bee", "buddy_name": "Honey", "buddy_visible": True}
+    defaults = {"provider": "Ollama (local)", "ollama_url": "http://localhost:11434", "ollama_model": "qwen3-vl:8b-instruct", "openai_model": "gpt-5.4-mini", "openai_key": "", "gemini_model": "gemini-3.8-flash", "gemini_key": "", "chat_memory_enabled": True, "chat_memory": [], "speech_input_enabled": False, "speech_input_device": "", "screen_always_allow": False, "screen_fps": 30, "coach_interval_seconds": 15, "speech_enabled": False, "theme": "Midnight", "buddy_type": "Bee", "buddy_name": "Honey", "buddy_visible": True}
     try:
-        defaults.update(json.loads(SETTINGS_PATH.read_text(encoding="utf-8")))
+        saved = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+        defaults.update(saved)
+        # Move users who were still on the original built-in defaults to the
+        # stronger vision models; preserve any model they chose themselves.
+        upgrades = {"ollama_model": {"llava:7b": "qwen3-vl:8b-instruct"}, "openai_model": {"gpt-4o-mini": "gpt-5.4-mini"}, "gemini_model": {"gemini-3.5-flash-lite": "gemini-3.8-flash"}}
+        for setting, choices in upgrades.items():
+            if saved.get(setting) in choices:
+                defaults[setting] = choices[saved[setting]]
     except Exception:
         pass
     return defaults
@@ -778,8 +785,10 @@ class Companion(tk.Tk):
                         search_context = "\n\nFresh web search results (use only when relevant; distinguish community advice from official game information):\n" + "\n".join(f"- {result['title']} — {result['snippet']} ({result['url']})" for result in results)
                 except Exception:
                     search_context = "\n\nWeb search was unavailable for this question. Be clear when relying on general knowledge and avoid inventing current details."
-            screenshot_instructions = "" if image is None else "\n\nSCREEN INSTRUCTIONS: Inspect the attached Roblox Bee Swarm Simulator screenshot. Identify only visible BSS elements such as the field, avatar, bees, pollen meter, quest text, tokens, and visible mobs. State when the relevant detail is not visible. Ground advice in the observed game state and never mistake the companion window for game content."
-            prompt = "You are a friendly, practical Bee Swarm Simulator companion. Answer BSS questions directly. Use relevant web results and include useful source links. " + screenshot_instructions + " Keep replies to 2 or 3 short sentences, about 60 words maximum, unless the user asks for more. State uncertainty when screen or search context is insufficient. Never claim to control Roblox. User: " + question + search_context + self._memory_context()
+            system_prompt = "You are a friendly, practical Bee Swarm Simulator (BSS) companion. Answer directly and keep replies to 2 or 3 short sentences, about 60 words maximum unless the user asks for more. Use web results only when relevant, distinguish official game information from community advice, and include useful source links. State uncertainty when evidence is insufficient. Never claim to control Roblox."
+            if image is not None:
+                system_prompt += "\n\nVISUAL EVIDENCE RULES: Analyze the attached current Roblox game frame, not remembered or assumed game state. Describe only details you can actually see. Never infer a mob from the field name, flower color, tokens, or the user's wording. A rose field is not a mob. Name a mob only when its actual character/model is clearly visible; if none is clearly visible, say 'No mob clearly visible.' If the mob area is obscured, tiny, or cropped, say 'Can't tell from this frame.' Never invent a mob, location, attack, or event. Separate what is visible from advice based on BSS knowledge. Do not mistake the companion window or overlays for game content."
+            prompt = "User: " + question + search_context + self._memory_context()
             encoded = None
             if image is not None:
                 image.thumbnail((1280, 1280))
@@ -793,7 +802,7 @@ class Companion(tk.Tk):
                 content = [{"type": "text", "text": prompt}]
                 if encoded:
                     content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + encoded}})
-                r = requests.post("https://api.openai.com/v1/chat/completions", headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"}, json={"model": self.settings.get("openai_model", "gpt-4o-mini"), "max_tokens": 400, "messages": [{"role": "user", "content": content}]}, timeout=90)
+                r = requests.post("https://api.openai.com/v1/chat/completions", headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"}, json={"model": self.settings.get("openai_model", "gpt-5.4-mini"), "max_completion_tokens": 400, "temperature": 0.1, "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": content}]}, timeout=90)
                 r.raise_for_status()
                 answer = r.json()["choices"][0]["message"]["content"]
             elif self.settings["provider"] == "Gemini API":
@@ -803,8 +812,8 @@ class Companion(tk.Tk):
                 parts = [{"text": prompt}]
                 if encoded:
                     parts.append({"inline_data": {"mime_type": "image/jpeg", "data": encoded}})
-                model = self.settings.get("gemini_model", "gemini-3.5-flash-lite").strip()
-                r = requests.post("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent", headers={"x-goog-api-key": key, "Content-Type": "application/json"}, json={"contents": [{"role": "user", "parts": parts}], "generationConfig": {"maxOutputTokens": 400}}, timeout=90)
+                model = self.settings.get("gemini_model", "gemini-3.8-flash").strip()
+                r = requests.post("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent", headers={"x-goog-api-key": key, "Content-Type": "application/json"}, json={"systemInstruction": {"parts": [{"text": system_prompt}]}, "contents": [{"role": "user", "parts": parts}], "generationConfig": {"maxOutputTokens": 400, "temperature": 0.1}}, timeout=90)
                 r.raise_for_status()
                 candidates = r.json().get("candidates", [])
                 answer = "".join(part.get("text", "") for part in candidates[0].get("content", {}).get("parts", [])) if candidates else "Gemini did not return an answer. Try again or check the key and model in AI settings."
@@ -813,11 +822,11 @@ class Companion(tk.Tk):
                 msg = {"role": "user", "content": prompt}
                 if encoded:
                     msg["images"] = [encoded]
-                r = requests.post(base + "/api/chat", json={"model": self.settings.get("ollama_model", "llava:7b"), "stream": False, "options": {"num_predict": 400}, "messages": [msg]}, timeout=180)
+                r = requests.post(base + "/api/chat", json={"model": self.settings.get("ollama_model", "qwen3-vl:8b-instruct"), "stream": False, "options": {"num_predict": 400, "temperature": 0.1}, "messages": [{"role": "system", "content": system_prompt}, msg]}, timeout=180)
                 r.raise_for_status()
                 answer = r.json()["message"]["content"]
         except requests.exceptions.ConnectionError:
-            answer = "I couldn't connect to the selected AI. For Ollama, start Ollama and install a vision model such as llava; for OpenAI or Gemini, check your internet connection and API key."
+            answer = "I couldn't connect to the selected AI. For Ollama, start Ollama and install the selected vision model; for OpenAI or Gemini, check your internet connection and API key."
         except requests.exceptions.HTTPError as e:
             details = e.response.text[:500] if e.response is not None else str(e)
             answer = "The AI service returned an error: " + details
@@ -849,7 +858,7 @@ class Companion(tk.Tk):
         audio_devices = list_audio_devices()
         device_labels = {label: device_id for label, device_id in audio_devices}
         selected_device = next((label for label, device_id in audio_devices if device_id == self.settings.get("speech_input_device", "")), "Windows default")
-        rows = [("provider", "AI provider", self.settings["provider"]), ("ollama_url", "Ollama URL", self.settings["ollama_url"]), ("ollama_model", "Ollama model", self.settings["ollama_model"]), ("openai_model", "OpenAI model", self.settings["openai_model"]), ("openai_key", "OpenAI API key", self.settings["openai_key"]), ("gemini_model", "Gemini model", self.settings.get("gemini_model", "gemini-3.5-flash-lite")), ("gemini_key", "Gemini API key", self.settings.get("gemini_key", "")), ("speech_input_device", "Voice input device", selected_device), ("screen_fps", "Screen refresh (FPS)", self.settings.get("screen_fps", 30)), ("coach_interval_seconds", "AI coach interval (seconds)", self.settings.get("coach_interval_seconds", 15)), ("theme", "Theme", self.settings.get("theme", "Midnight")), ("buddy_type", "Buddy", self.settings.get("buddy_type", "Bee")), ("buddy_name", "Buddy name", self.settings.get("buddy_name", "Honey"))]
+        rows = [("provider", "AI provider", self.settings["provider"]), ("ollama_url", "Ollama URL", self.settings["ollama_url"]), ("ollama_model", "Ollama model", self.settings["ollama_model"]), ("openai_model", "OpenAI model", self.settings["openai_model"]), ("openai_key", "OpenAI API key", self.settings["openai_key"]), ("gemini_model", "Gemini model", self.settings.get("gemini_model", "gemini-3.8-flash")), ("gemini_key", "Gemini API key", self.settings.get("gemini_key", "")), ("speech_input_device", "Voice input device", selected_device), ("screen_fps", "Screen refresh (FPS)", self.settings.get("screen_fps", 30)), ("coach_interval_seconds", "AI coach interval (seconds)", self.settings.get("coach_interval_seconds", 15)), ("theme", "Theme", self.settings.get("theme", "Midnight")), ("buddy_type", "Buddy", self.settings.get("buddy_type", "Bee")), ("buddy_name", "Buddy name", self.settings.get("buddy_name", "Honey"))]
         for i, (key, label, value) in enumerate(rows):
             tk.Label(win, text=label, bg=BG, fg=FG).grid(row=i, column=0, sticky="w", padx=14, pady=8)
             if key == "provider":
