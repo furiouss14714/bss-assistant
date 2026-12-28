@@ -30,11 +30,17 @@ THEMES = {
     "Honey": {"bg": "#17130c", "panel": "#292113", "text": "#fff4d6", "muted": "#cbbd94", "screen": "#100e08", "entry": "#3a2d18", "accent": "#a16a17"},
     "Sky": {"bg": "#0c1720", "panel": "#142635", "text": "#e9f7ff", "muted": "#a5bdcc", "screen": "#09131a", "entry": "#203849", "accent": "#2875a1"},
     "Light": {"bg": "#eaf0f5", "panel": "#ffffff", "text": "#172332", "muted": "#5b6b7d", "screen": "#f4f7fa", "entry": "#e4ebf2", "accent": "#28795f"},
+    "Forest": {"bg": "#0e1b16", "panel": "#172a20", "text": "#edf7ed", "muted": "#a8c2ac", "screen": "#0a120e", "entry": "#20382a", "accent": "#52a66f"},
+    "Ocean": {"bg": "#0b1724", "panel": "#14283b", "text": "#e7f4ff", "muted": "#a6bfd1", "screen": "#07111b", "entry": "#1b344a", "accent": "#36a9d6"},
+    "Lavender": {"bg": "#171428", "panel": "#27213f", "text": "#f4efff", "muted": "#c0b4db", "screen": "#100e1c", "entry": "#372f55", "accent": "#a88ae8"},
+    "Sunset": {"bg": "#24140f", "panel": "#382018", "text": "#fff1e8", "muted": "#d9ac95", "screen": "#180d0b", "entry": "#4b2b20", "accent": "#ee8050"},
+    "Rose": {"bg": "#24131c", "panel": "#392030", "text": "#fff0f6", "muted": "#d3aabd", "screen": "#190d14", "entry": "#4b2b3d", "accent": "#df7198"},
+    "Neon": {"bg": "#10121d", "panel": "#1c2031", "text": "#f1f4ff", "muted": "#a9b2d0", "screen": "#090b12", "entry": "#282d44", "accent": "#56f2c2"},
 }
 
 
 def load_settings():
-    defaults = {"provider": "Ollama (local)", "ollama_url": "http://localhost:11434", "ollama_model": "llava:7b", "openai_model": "gpt-4o-mini", "openai_key": "", "screen_always_allow": False, "screen_fps": 30, "coach_interval_seconds": 15, "speech_enabled": False, "theme": "Midnight", "buddy_type": "Bee", "buddy_name": "Honey"}
+    defaults = {"provider": "Ollama (local)", "ollama_url": "http://localhost:11434", "ollama_model": "llava:7b", "openai_model": "gpt-4o-mini", "openai_key": "", "screen_always_allow": False, "screen_fps": 30, "coach_interval_seconds": 15, "speech_enabled": False, "theme": "Midnight", "buddy_type": "Bee", "buddy_name": "Honey", "buddy_visible": True}
     try:
         defaults.update(json.loads(SETTINGS_PATH.read_text(encoding="utf-8")))
     except Exception:
@@ -73,6 +79,11 @@ class Companion(tk.Tk):
         self.coach_after_id = None
         self.speech_enabled = bool(self.settings.get("speech_enabled", False))
         self.speech_lock = threading.Lock()
+        self.buddy_window = None
+        self.buddy_canvas = None
+        self.buddy_drag_offset = None
+        self.buddy_animation_id = None
+        self.buddy_bob = 0
         self.capture_active = bool(self.settings.get("screen_always_allow", False))
         self._set_palette(self.settings.get("theme", "Midnight"))
         self._build()
@@ -80,6 +91,8 @@ class Companion(tk.Tk):
             self.after(300, self._capture_tick)
         else:
             self.after(400, self.permission_dialog)
+        if self.settings.get("buddy_visible", True):
+            self.after(700, self.show_buddy)
         self.after(2500, self.check_for_updates)
 
     def _build(self):
@@ -93,6 +106,8 @@ class Companion(tk.Tk):
         self.buddy_label = tk.Label(top, text=self._buddy_text(), bg=BG, fg=ACCENT, font=("Segoe UI", 11, "bold"))
         self.buddy_label.pack(side="left", padx=16)
         tk.Button(top, text="AI settings", command=self.settings_dialog, bg=PANEL, fg=FG, relief="flat", padx=12, pady=7, activebackground="#243044").pack(side="right")
+        self.buddy_button = tk.Button(top, text="Hide buddy" if self.settings.get("buddy_visible", True) else "Show buddy", command=self.toggle_buddy, bg=PANEL, fg=FG, relief="flat", padx=12, pady=7, activebackground="#243044")
+        self.buddy_button.pack(side="right", padx=(0, 8))
         tk.Label(self, text="Your BSS sidekick for live screen tips and game questions.", bg=BG, fg=MUTED, wraplength=760, justify="left", padx=24).pack(anchor="w")
 
         body = tk.Frame(self, bg=BG, padx=22, pady=14)
@@ -142,6 +157,145 @@ class Companion(tk.Tk):
     def _buddy_text(self):
         icon = {"Bee": "🐝", "Firefly": "✨", "Bot": "🤖"}.get(self.settings.get("buddy_type", "Bee"), "🐝")
         return icon + "  " + self.settings.get("buddy_name", "Honey")
+
+    def toggle_buddy(self):
+        if self.buddy_window is not None and self.buddy_window.winfo_exists():
+            if self.buddy_animation_id is not None:
+                try:
+                    self.after_cancel(self.buddy_animation_id)
+                except tk.TclError:
+                    pass
+                self.buddy_animation_id = None
+            self.buddy_window.destroy()
+            self.buddy_window = None
+            self.buddy_canvas = None
+            self.settings["buddy_visible"] = False
+            self.buddy_button.configure(text="Show buddy")
+        else:
+            self.settings["buddy_visible"] = True
+            self.show_buddy()
+            self.buddy_button.configure(text="Hide buddy")
+        self._save_settings()
+
+    def show_buddy(self):
+        if self.buddy_window is not None and self.buddy_window.winfo_exists():
+            return
+        self.settings["buddy_visible"] = True
+        self.buddy_window = tk.Toplevel(self)
+        win = self.buddy_window
+        win.title(self._buddy_text())
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        transparent = "#ff00ff"
+        try:
+            win.configure(bg=transparent)
+            win.attributes("-transparentcolor", transparent)
+        except tk.TclError:
+            transparent = BG
+            win.configure(bg=BG)
+        self.buddy_canvas = tk.Canvas(win, width=150, height=166, bg=transparent, highlightthickness=0, borderwidth=0)
+        self.buddy_canvas.pack()
+        x = int(self.settings.get("buddy_x", max(10, self.winfo_screenwidth() - 185)))
+        y = int(self.settings.get("buddy_y", 90))
+        win.geometry(f"150x166+{x}+{y}")
+        self.buddy_canvas.bind("<ButtonPress-1>", self._buddy_drag_start)
+        self.buddy_canvas.bind("<B1-Motion>", self._buddy_drag_move)
+        self.buddy_canvas.bind("<ButtonRelease-1>", self._buddy_drag_end)
+        self._draw_buddy()
+        self._animate_buddy()
+
+    def _draw_buddy(self):
+        c = self.buddy_canvas
+        if c is None or not c.winfo_exists():
+            return
+        c.delete("all")
+        bob = self.buddy_bob
+        kind = self.settings.get("buddy_type", "Bee")
+        if kind == "Bee":
+            c.create_oval(28, 47+bob, 68, 79+bob, fill="#dff7ff", outline="#9fcbdc", width=2, stipple="gray50")
+            c.create_oval(80, 44+bob, 122, 78+bob, fill="#e8f9ff", outline="#9fcbdc", width=2, stipple="gray50")
+            c.create_oval(45, 54+bob, 106, 117+bob, fill="#f2aa32", outline="#5d3b1e", width=3)
+            c.create_arc(47, 57+bob, 104, 111+bob, start=198, extent=44, style=tk.ARC, outline="#322a25", width=7)
+            c.create_arc(47, 71+bob, 104, 125+bob, start=198, extent=44, style=tk.ARC, outline="#322a25", width=7)
+            c.create_polygon(48, 88+bob, 37, 95+bob, 48, 99+bob, fill="#3a2d26", outline="#3a2d26")
+            c.create_oval(48, 24+bob, 99, 75+bob, fill="#ffc94e", outline="#6c431b", width=3)
+            c.create_line(61, 30+bob, 57, 15+bob, 48, 10+bob, fill="#54351c", width=3, smooth=True)
+            c.create_line(85, 30+bob, 90, 14+bob, 99, 10+bob, fill="#54351c", width=3, smooth=True)
+            c.create_oval(44, 6+bob, 52, 14+bob, fill="#49321d", outline="#49321d")
+            c.create_oval(96, 6+bob, 104, 14+bob, fill="#49321d", outline="#49321d")
+            for ex in (61, 82):
+                c.create_oval(ex, 43+bob, ex+10, 55+bob, fill="#fffdf8", outline="#49321d", width=1)
+                c.create_oval(ex+4, 46+bob, ex+9, 53+bob, fill="#28333a", outline="")
+            c.create_arc(65, 48+bob, 83, 65+bob, start=205, extent=130, style=tk.ARC, outline="#79401c", width=2)
+            c.create_oval(52, 57+bob, 61, 62+bob, fill="#f08b79", outline="")
+            c.create_oval(85, 57+bob, 94, 62+bob, fill="#f08b79", outline="")
+            c.create_line(57, 110+bob, 53, 121+bob, 47, 123+bob, fill="#4a3423", width=3, smooth=True)
+            c.create_line(92, 110+bob, 96, 121+bob, 103, 123+bob, fill="#4a3423", width=3, smooth=True)
+            c.create_oval(60, 80+bob, 75, 94+bob, fill="#ffe47c", outline="#df9e30", width=1)
+        elif kind == "Firefly":
+            c.create_oval(40, 65+bob, 110, 123+bob, fill="#9fffc8", outline="#53bd8d", width=2, stipple="gray50")
+            c.create_oval(49, 75+bob, 101, 119+bob, fill="#b8ff7a", outline="#5caf68", width=2)
+            c.create_oval(33, 43+bob, 74, 76+bob, fill="#d9faff", outline="#83c9db", width=2, stipple="gray50")
+            c.create_oval(77, 41+bob, 118, 76+bob, fill="#e6ffff", outline="#83c9db", width=2, stipple="gray50")
+            c.create_oval(45, 22+bob, 101, 78+bob, fill="#74dca8", outline="#2f855f", width=3)
+            c.create_line(61, 31+bob, 53, 17+bob, 45, 15+bob, fill="#366744", width=2, smooth=True)
+            c.create_line(84, 31+bob, 93, 16+bob, 102, 15+bob, fill="#366744", width=2, smooth=True)
+            c.create_oval(41, 10+bob, 49, 18+bob, fill="#d9ff79", outline="#a0cb58", width=2)
+            c.create_oval(99, 10+bob, 107, 18+bob, fill="#d9ff79", outline="#a0cb58", width=2)
+            for ex in (59, 82):
+                c.create_oval(ex, 43+bob, ex+10, 56+bob, fill="#ffffff", outline="#276147", width=1)
+                c.create_oval(ex+4, 47+bob, ex+8, 54+bob, fill="#244c4a", outline="")
+            c.create_arc(67, 51+bob, 82, 66+bob, start=205, extent=130, style=tk.ARC, outline="#285b48", width=2)
+            c.create_oval(63, 90+bob, 88, 114+bob, fill="#eaff91", outline="#a6d55d", width=2)
+            c.create_oval(68, 95+bob, 83, 109+bob, fill="#fff8a9", outline="", stipple="gray50")
+        else:
+            c.create_line(40, 84+bob, 26, 101+bob, 35, 111+bob, fill="#5b87a3", width=6, smooth=True)
+            c.create_oval(20, 98+bob, 37, 115+bob, fill="#73a7c6", outline="#355c78", width=2)
+            c.create_line(105, 84+bob, 121, 101+bob, 112, 111+bob, fill="#5b87a3", width=6, smooth=True)
+            c.create_oval(113, 98+bob, 130, 115+bob, fill="#73a7c6", outline="#355c78", width=2)
+            c.create_oval(37, 23+bob, 112, 100+bob, fill="#9fc5dc", outline="#42677e", width=3)
+            c.create_oval(46, 34+bob, 103, 87+bob, fill="#203346", outline="#d3eefc", width=2)
+            c.create_oval(55, 47+bob, 72, 64+bob, fill="#68f3dc", outline="")
+            c.create_oval(78, 47+bob, 95, 64+bob, fill="#68f3dc", outline="")
+            c.create_oval(60, 50+bob, 67, 61+bob, fill="#ffffff", outline="")
+            c.create_oval(83, 50+bob, 90, 61+bob, fill="#ffffff", outline="")
+            c.create_arc(64, 59+bob, 87, 78+bob, start=205, extent=130, style=tk.ARC, outline="#b8d9e9", width=2)
+            c.create_line(74, 24+bob, 74, 10+bob, fill="#5b87a3", width=3)
+            c.create_oval(67, 3+bob, 81, 17+bob, fill="#ffca65", outline="#946e30", width=2)
+            c.create_oval(48, 91+bob, 65, 108+bob, fill="#759db4", outline="#42677e", width=2)
+            c.create_oval(85, 91+bob, 102, 108+bob, fill="#759db4", outline="#42677e", width=2)
+        c.create_text(75, 151, text=self.settings.get("buddy_name", "Honey"), fill=FG, font=("Segoe UI", 10, "bold"))
+
+    def _animate_buddy(self):
+        if self.buddy_window is None or not self.buddy_window.winfo_exists():
+            return
+        self.buddy_bob = 1 - self.buddy_bob
+        self._draw_buddy()
+        self.buddy_animation_id = self.after(850, self._animate_buddy)
+
+    def _buddy_drag_start(self, event):
+        if self.buddy_window is not None:
+            self.buddy_drag_offset = (event.x_root - self.buddy_window.winfo_x(), event.y_root - self.buddy_window.winfo_y())
+
+    def _buddy_drag_move(self, event):
+        if self.buddy_window is not None and self.buddy_drag_offset:
+            x = event.x_root - self.buddy_drag_offset[0]
+            y = event.y_root - self.buddy_drag_offset[1]
+            self.buddy_window.geometry(f"+{x}+{y}")
+
+    def _buddy_drag_end(self, _event):
+        if self.buddy_window is not None:
+            self.settings["buddy_x"] = self.buddy_window.winfo_x()
+            self.settings["buddy_y"] = self.buddy_window.winfo_y()
+            self._save_settings()
+        self.buddy_drag_offset = None
+
+    def _save_settings(self):
+        try:
+            SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+            SETTINGS_PATH.write_text(json.dumps(self.settings, indent=2), encoding="utf-8")
+        except OSError:
+            pass
 
     def check_for_updates(self):
         if not getattr(sys, "frozen", False):
@@ -483,7 +637,7 @@ class Companion(tk.Tk):
                 w = tk.Entry(win, textvariable=v, width=38, bg=PANEL, fg=FG, insertbackground=FG, relief="flat", show="•" if key == "openai_key" else "")
             w.grid(row=i, column=1, padx=14, pady=8)
             vals[key] = v
-        tk.Label(win, text="Screen refresh: 1–120 FPS. AI coach interval: 5–3600 seconds. Read aloud uses Windows speech offline and needs no API key. Ollama needs a vision model for screen questions and coach (for example: ollama pull llava).", bg=BG, fg=MUTED, wraplength=470, justify="left").grid(row=len(rows), column=0, columnspan=2, sticky="w", padx=14, pady=8)
+        tk.Label(win, text="Ollama local uses no API key. Start Ollama, then install a vision model with `ollama pull llava:7b`. Read aloud uses Windows speech offline. Screen refresh: 1–120 FPS; coach interval: 5–3600 seconds.", bg=BG, fg=MUTED, wraplength=470, justify="left").grid(row=len(rows), column=0, columnspan=2, sticky="w", padx=14, pady=8)
         def save():
             try:
                 new_fps = max(1, min(120, int(vals["screen_fps"].get())))
@@ -498,6 +652,9 @@ class Companion(tk.Tk):
             self._set_palette(self.settings.get("theme", "Midnight"))
             self._restyle_tree(self, old_palette, self.palette)
             self.buddy_label.configure(text=self._buddy_text())
+            self.buddy_button.configure(text="Hide buddy" if self.settings.get("buddy_visible", True) else "Show buddy")
+            if self.buddy_window is not None and self.buddy_window.winfo_exists():
+                self._draw_buddy()
             style = ttk.Style(self)
             style.configure("TCombobox", fieldbackground=PANEL, background=PANEL, foreground=FG, arrowcolor=FG)
             SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
