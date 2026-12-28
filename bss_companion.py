@@ -129,6 +129,9 @@ class Companion(tk.Tk):
         self.speech_enabled = bool(self.settings.get("speech_enabled", False))
         self.speech_input_enabled = bool(self.settings.get("speech_input_enabled", False))
         self.speech_listener = None
+        self.speech_retry_count = 0
+        self.speech_retry_after_id = None
+        self.speech_submit_after_id = None
         self.speech_lock = threading.Lock()
         self.buddy_window = None
         self.buddy_canvas = None
@@ -423,20 +426,38 @@ class Companion(tk.Tk):
             threading.Thread(target=self._speak_worker, args=(text,), daemon=True).start()
 
     def toggle_speech_input(self):
+        if self.speech_input_enabled and self.speech_listener is None:
+            # Voice may have hit a temporary device or model startup error.
+            # Keep the user's enabled preference and let this button retry.
+            self.speech_retry_count = 0
+            self._start_speech_listener()
+            return
         self.speech_input_enabled = not self.speech_input_enabled
         self.settings["speech_input_enabled"] = self.speech_input_enabled
-        self.speech_input_button.configure(text="Voice: " + ("On" if self.speech_input_enabled else "Off"))
+        self.speech_input_button.configure(text="Voice: " + ("Starting…" if self.speech_input_enabled else "Off"))
         self._save_settings()
         if self.speech_input_enabled:
+            self.speech_retry_count = 0
             self._start_speech_listener()
-        elif self.speech_listener is not None:
-            self.speech_listener.stop()
-            self.speech_listener = None
+        else:
+            for attr in ("speech_retry_after_id", "speech_submit_after_id"):
+                timer_id = getattr(self, attr, None)
+                if timer_id is not None:
+                    try:
+                        self.after_cancel(timer_id)
+                    except tk.TclError:
+                        pass
+                    setattr(self, attr, None)
+            if self.speech_listener is not None:
+                self.speech_listener.stop()
+                self.speech_listener = None
             self.status.configure(text="Voice input off · microphone is not being listened to")
 
     def _start_speech_listener(self):
         if not self.speech_input_enabled or self.speech_listener is not None:
             return
+        self.speech_input_button.configure(text="Voice: Starting…")
+        self.status.configure(text="Starting offline voice input…")
         self.speech_listener = WindowsSpeechListener(
             self.settings.get("speech_input_device", ""),
             Path(os.getenv("APPDATA", str(Path.home()))) / "BSS AI Companion" / "speech-models",
@@ -447,9 +468,16 @@ class Companion(tk.Tk):
 
     def _speech_status(self, text):
         try:
-            self.after(0, lambda: self.status.configure(text=text))
+            self.after(0, lambda: self._apply_speech_status(text))
         except tk.TclError:
             pass
+
+    def _apply_speech_status(self, text):
+        if text.startswith("Voice input is on"):
+            self.speech_retry_count = 0
+            self.speech_input_button.configure(text="Voice: On")
+        if self.speech_input_enabled:
+            self.status.configure(text=text)
 
     def _speech_text(self, phrase):
         try:
@@ -466,7 +494,18 @@ class Companion(tk.Tk):
             self.entry.insert("end", " ")
         self.entry.insert("end", phrase)
         self.entry.icursor("end")
-        self.status.configure(text="Voice input added text · edit it or click Ask AI")
+        if self.speech_submit_after_id is not None:
+            try:
+                self.after_cancel(self.speech_submit_after_id)
+            except tk.TclError:
+                pass
+        self.status.configure(text="Heard you · sending after a short pause…")
+        self.speech_submit_after_id = self.after(1400, self._submit_dictation)
+
+    def _submit_dictation(self):
+        self.speech_submit_after_id = None
+        if self.speech_input_enabled and self.entry.get().strip() and str(self.send["state"]) != "disabled":
+            self.ask()
 
     def _speech_error(self, error):
         try:
@@ -475,12 +514,23 @@ class Companion(tk.Tk):
             pass
 
     def _speech_failed(self, error):
-        self.speech_input_enabled = False
-        self.settings["speech_input_enabled"] = False
         self.speech_listener = None
-        self.speech_input_button.configure(text="Voice: Off")
-        self._save_settings()
-        self.status.configure(text="Offline voice input stopped · " + error[:180])
+        if not self.speech_input_enabled:
+            return
+        if self.speech_retry_count < 3:
+            self.speech_retry_count += 1
+            delay = 2000 * self.speech_retry_count
+            self.speech_input_button.configure(text="Voice: On")
+            self.status.configure(text=f"Voice input had a startup issue; retrying in {delay // 1000}s: {error[:140]}")
+            self.speech_retry_after_id = self.after(delay, self._retry_speech_listener)
+        else:
+            self.speech_input_button.configure(text="Voice: Retry")
+            self.status.configure(text="Voice input could not start: " + error[:180] + " · click Voice: Retry after checking your mic")
+
+    def _retry_speech_listener(self):
+        self.speech_retry_after_id = None
+        if self.speech_input_enabled and self.speech_listener is None:
+            self._start_speech_listener()
 
     def _speak_worker(self, text):
         try:
@@ -592,7 +642,7 @@ class Companion(tk.Tk):
         turns = self.settings.get("chat_memory", [])[-6:]
         if not turns:
             return ""
-        lines = ["Relevant recent conversation memory (use it only when useful; the newest user message is the current request):"]
+        lines = ["Relevant recent conversation memory saved by this app (shared across Ollama, OpenAI, and Gemini; use it only when useful; the newest user message is the current request):"]
         for turn in turns:
             if isinstance(turn, dict):
                 lines.append("User: " + str(turn.get("user", ""))[:500])
@@ -758,6 +808,12 @@ class Companion(tk.Tk):
             return 30
 
     def ask(self):
+        if self.speech_submit_after_id is not None:
+            try:
+                self.after_cancel(self.speech_submit_after_id)
+            except tk.TclError:
+                pass
+            self.speech_submit_after_id = None
         question = self.entry.get().strip()
         if not question:
             return
@@ -882,7 +938,7 @@ class Companion(tk.Tk):
                 w = tk.Entry(win, textvariable=v, width=38, bg=PANEL, fg=FG, insertbackground=FG, relief="flat", show="•" if key in ("openai_key", "gemini_key") else "")
             w.grid(row=i, column=1, padx=14, pady=8)
             vals[key] = v
-        tk.Label(win, text="Voice input listens continuously when Voice is On and fills the question box without auto-sending. Choose Windows default or a microphone. First use downloads a free 40 MB speech model; recognition then runs locally. Gemini Flash-Lite analyzes the latest screenshot for each question. Recent chat memory stays local and can be cleared.", bg=BG, fg=MUTED, wraplength=470, justify="left").grid(row=len(rows), column=0, columnspan=2, sticky="w", padx=14, pady=8)
+        tk.Label(win, text="Voice input listens continuously when Voice is On and automatically sends your recognized words after a short pause. Choose Windows default or a microphone. First use downloads a free 40 MB speech model; recognition then runs locally. Recent chat memory stays on this device and is shared across Ollama, OpenAI, and Gemini; turn Memory off or clear it any time.", bg=BG, fg=MUTED, wraplength=470, justify="left").grid(row=len(rows), column=0, columnspan=2, sticky="w", padx=14, pady=8)
         def save():
             try:
                 new_fps = max(1, min(120, int(vals["screen_fps"].get())))
