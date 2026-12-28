@@ -8,11 +8,13 @@ Download and run **BSS AI Companion Setup.exe** from a GitHub Release. The insta
 
 ## AI setup
 
-The app supports a local Ollama model, OpenAI API, or Gemini API. For Gemini, create a key at [Google AI Studio](https://aistudio.google.com/apikey), choose **Gemini API** in AI settings, and paste the key into **Gemini API key**. The default model is `gemini-3.5-flash-lite`, Google's fast, cost-efficient multimodal model that supports images. For the best screenshot understanding, choose Gemini and allow screen access. Local Ollama does not need an API key; run `ollama pull llava:7b`, then use `http://localhost:11434` and model `llava:7b`. OpenAI mode requires an API key. Chat questions automatically search the web for current BSS information and pass relevant results to the selected model. Search uses DuckDuckGo and does not need a key; if search is unavailable, the companion tells the model to flag uncertainty.
+The app supports a local Ollama model, OpenAI API, or Gemini API. For Gemini, create a key at [Google AI Studio](https://aistudio.google.com/apikey), choose **Gemini API** in AI settings, and paste the key into **Gemini API key**. With screen access enabled, Gemini uses a persistent Gemini Live session and streams the Roblox window at up to one frame per second, including between questions. This can use API quota while screen access is on. It uses `gemini-live-1` for live streaming; the editable `gemini-3.5-flash-lite` model is used when screen access is off. Local Ollama does not need an API key; run `ollama pull llava:7b`, then use `http://localhost:11434` and model `llava:7b`. OpenAI and Ollama receive the latest screen image with each request. Chat questions automatically search the web for current BSS information and pass relevant results to the selected model. Search uses DuckDuckGo and does not need a key; if search is unavailable, the companion tells the model to flag uncertainty.
+
+The **Memory** control saves up to 12 recent chat turns locally and includes up to six when forming later answers. Turn it off to stop using saved context, or choose **Clear memory** to delete it from the device. Replies are kept short by default, and new messages preserve your current chat scroll position.
 
 Screen access is opt-in. “Allow this session” lasts until the app closes; “Always allow” persists until screen access is stopped. In AI settings, choose a screen refresh rate from 1 to 120 FPS (default 30) and an AI coach interval from 5 seconds to 60 minutes (default 15 seconds). The capture rate is best-effort and depends on device performance. Screenshots are sent to the selected AI only for a question or an enabled AI coach check.
 
-The optional Read Aloud button uses Windows' built-in speech engine offline. It does not need an API key.
+The optional Read Aloud button uses Windows' built-in speech engine offline. It does not need an API key. Replies are kept short by default, and the chat keeps your current scroll position when a reply arrives.
 
 ## Desktop buddy and themes
 
