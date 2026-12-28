@@ -42,7 +42,7 @@ THEMES = {
 
 
 def load_settings():
-    defaults = {"provider": "Ollama (local)", "ollama_url": "http://localhost:11434", "ollama_model": "llava:7b", "openai_model": "gpt-4o-mini", "openai_key": "", "screen_always_allow": False, "screen_fps": 30, "coach_interval_seconds": 15, "speech_enabled": False, "theme": "Midnight", "buddy_type": "Bee", "buddy_name": "Honey", "buddy_visible": True}
+    defaults = {"provider": "Ollama (local)", "ollama_url": "http://localhost:11434", "ollama_model": "llava:7b", "openai_model": "gpt-4o-mini", "openai_key": "", "gemini_model": "gemini-3.5-flash-lite", "gemini_key": "", "screen_always_allow": False, "screen_fps": 30, "coach_interval_seconds": 15, "speech_enabled": False, "theme": "Midnight", "buddy_type": "Bee", "buddy_name": "Honey", "buddy_visible": True}
     try:
         defaults.update(json.loads(SETTINGS_PATH.read_text(encoding="utf-8")))
     except Exception:
@@ -614,7 +614,8 @@ class Companion(tk.Tk):
                         search_context = "\n\nFresh web search results (use only when relevant; distinguish community advice from official game information):\n" + "\n".join(f"- {result['title']} — {result['snippet']} ({result['url']})" for result in results)
                 except Exception:
                     search_context = "\n\nWeb search was unavailable for this question. Be clear when relying on general knowledge and avoid inventing current details."
-            prompt = "You are a friendly, practical Bee Swarm Simulator (BSS) companion. You know BSS is the Roblox game Bee Swarm Simulator. Answer questions about BSS strategy, quests, fields, bugs, bees, items, and progression. Use the web search results below for current or specific facts, and include useful source links in your answer. Prefer reliable and game-specific sources; label community tips as community tips. If a game screenshot is attached, use it for context and say when something is unclear instead of guessing. If search results do not answer the question, say what is uncertain rather than making up details. Never claim to control the game. User: " + question + search_context
+            screenshot_instructions = "" if image is None else "\n\nSCREENSHOT INSTRUCTIONS: The attached image is a live screenshot of Roblox running Bee Swarm Simulator. Inspect the actual game screen before answering. Identify visible BSS elements such as the current field and its color/terrain, the player's avatar and position, bees, pollen meter/capacity, honey or stats panels, quest or NPC text, tokens, and any visible mobs or bosses (for example Tunnel Bear or King Beetle). Only report elements you can actually see; do not infer a boss is present from the question alone. If the screenshot is a crop, obscured, blurry, or does not show the relevant UI, state exactly what is missing. Start with one short sentence describing what is visible, then give actionable BSS advice grounded in those observations. Never describe Roblox as an unrelated game or mistake an app window for game content."
+            prompt = "You are a friendly, practical Bee Swarm Simulator (BSS) companion. BSS is the Roblox game Bee Swarm Simulator. Answer questions about BSS strategy, quests, fields, bugs, bees, items, and progression. Use the web search results below for current or specific facts, and include useful source links in your answer. Prefer reliable and game-specific sources; label community tips as community tips. " + screenshot_instructions + " If search results do not answer the question, say what is uncertain rather than making up details. Never claim to control the game. User: " + question + search_context
             encoded = None
             if image is not None:
                 image.thumbnail((1280, 1280))
@@ -631,6 +632,18 @@ class Companion(tk.Tk):
                 r = requests.post("https://api.openai.com/v1/chat/completions", headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"}, json={"model": self.settings.get("openai_model", "gpt-4o-mini"), "messages": [{"role": "user", "content": content}]}, timeout=90)
                 r.raise_for_status()
                 answer = r.json()["choices"][0]["message"]["content"]
+            elif self.settings["provider"] == "Gemini API":
+                key = self.settings.get("gemini_key", "").strip()
+                if not key:
+                    raise RuntimeError("Add a Gemini API key in AI settings, or choose another provider.")
+                parts = [{"text": prompt}]
+                if encoded:
+                    parts.append({"inline_data": {"mime_type": "image/jpeg", "data": encoded}})
+                model = self.settings.get("gemini_model", "gemini-3.5-flash-lite").strip()
+                r = requests.post("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent", headers={"x-goog-api-key": key, "Content-Type": "application/json"}, json={"contents": [{"role": "user", "parts": parts}], "generationConfig": {"maxOutputTokens": 1200}}, timeout=90)
+                r.raise_for_status()
+                candidates = r.json().get("candidates", [])
+                answer = "".join(part.get("text", "") for part in candidates[0].get("content", {}).get("parts", [])) if candidates else "Gemini did not return an answer. Try again or check the key and model in AI settings."
             else:
                 base = self.settings.get("ollama_url", "http://localhost:11434").rstrip("/")
                 msg = {"role": "user", "content": prompt}
@@ -640,7 +653,7 @@ class Companion(tk.Tk):
                 r.raise_for_status()
                 answer = r.json()["message"]["content"]
         except requests.exceptions.ConnectionError:
-            answer = "I couldn't connect to the selected AI. For Ollama, start Ollama and install a vision model such as llava; for OpenAI, check your internet connection and API key."
+            answer = "I couldn't connect to the selected AI. For Ollama, start Ollama and install a vision model such as llava; for OpenAI or Gemini, check your internet connection and API key."
         except requests.exceptions.HTTPError as e:
             details = e.response.text[:500] if e.response is not None else str(e)
             answer = "The AI service returned an error: " + details
@@ -668,12 +681,12 @@ class Companion(tk.Tk):
         win.transient(self)
         win.grab_set()
         vals = {}
-        rows = [("provider", "AI provider", self.settings["provider"]), ("ollama_url", "Ollama URL", self.settings["ollama_url"]), ("ollama_model", "Ollama model", self.settings["ollama_model"]), ("openai_model", "OpenAI model", self.settings["openai_model"]), ("openai_key", "OpenAI API key", self.settings["openai_key"]), ("screen_fps", "Screen refresh (FPS)", self.settings.get("screen_fps", 30)), ("coach_interval_seconds", "AI coach interval (seconds)", self.settings.get("coach_interval_seconds", 15)), ("theme", "Theme", self.settings.get("theme", "Midnight")), ("buddy_type", "Buddy", self.settings.get("buddy_type", "Bee")), ("buddy_name", "Buddy name", self.settings.get("buddy_name", "Honey"))]
+        rows = [("provider", "AI provider", self.settings["provider"]), ("ollama_url", "Ollama URL", self.settings["ollama_url"]), ("ollama_model", "Ollama model", self.settings["ollama_model"]), ("openai_model", "OpenAI model", self.settings["openai_model"]), ("openai_key", "OpenAI API key", self.settings["openai_key"]), ("gemini_model", "Gemini model", self.settings.get("gemini_model", "gemini-3.5-flash-lite")), ("gemini_key", "Gemini API key", self.settings.get("gemini_key", "")), ("screen_fps", "Screen refresh (FPS)", self.settings.get("screen_fps", 30)), ("coach_interval_seconds", "AI coach interval (seconds)", self.settings.get("coach_interval_seconds", 15)), ("theme", "Theme", self.settings.get("theme", "Midnight")), ("buddy_type", "Buddy", self.settings.get("buddy_type", "Bee")), ("buddy_name", "Buddy name", self.settings.get("buddy_name", "Honey"))]
         for i, (key, label, value) in enumerate(rows):
             tk.Label(win, text=label, bg=BG, fg=FG).grid(row=i, column=0, sticky="w", padx=14, pady=8)
             if key == "provider":
                 v = tk.StringVar(value=value)
-                w = ttk.Combobox(win, textvariable=v, values=["Ollama (local)", "OpenAI API"], state="readonly", width=34)
+                w = ttk.Combobox(win, textvariable=v, values=["Ollama (local)", "OpenAI API", "Gemini API"], state="readonly", width=34)
             elif key == "theme":
                 v = tk.StringVar(value=value)
                 w = ttk.Combobox(win, textvariable=v, values=list(THEMES), state="readonly", width=34)
@@ -686,10 +699,10 @@ class Companion(tk.Tk):
                 w = ttk.Spinbox(win, textvariable=v, from_=low, to=high, increment=1, width=34)
             else:
                 v = tk.StringVar(value=value)
-                w = tk.Entry(win, textvariable=v, width=38, bg=PANEL, fg=FG, insertbackground=FG, relief="flat", show="•" if key == "openai_key" else "")
+                w = tk.Entry(win, textvariable=v, width=38, bg=PANEL, fg=FG, insertbackground=FG, relief="flat", show="•" if key in ("openai_key", "gemini_key") else "")
             w.grid(row=i, column=1, padx=14, pady=8)
             vals[key] = v
-        tk.Label(win, text="Ollama local uses no API key. Start Ollama, then install a vision model with `ollama pull llava:7b`. Read aloud uses Windows speech offline. Screen refresh: 1–120 FPS; coach interval: 5–3600 seconds.", bg=BG, fg=MUTED, wraplength=470, justify="left").grid(row=len(rows), column=0, columnspan=2, sticky="w", padx=14, pady=8)
+        tk.Label(win, text="Gemini default: gemini-3.5-flash-lite (fast, efficient, and supports screenshots). Get a key at aistudio.google.com/apikey. Ollama local uses no API key. Read aloud uses Windows speech offline. Screen refresh: 1–120 FPS; coach interval: 5–3600 seconds.", bg=BG, fg=MUTED, wraplength=470, justify="left").grid(row=len(rows), column=0, columnspan=2, sticky="w", padx=14, pady=8)
         def save():
             try:
                 new_fps = max(1, min(120, int(vals["screen_fps"].get())))
