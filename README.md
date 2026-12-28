@@ -8,7 +8,7 @@ Download and run **BSS AI Companion Setup.exe** from a GitHub Release. The insta
 
 ## AI setup
 
-The app supports a local Ollama model or the OpenAI API. Select the provider in AI settings. **Local Ollama does not need an API key.** Start Ollama, then install a vision model in Terminal with `ollama pull llava:7b`. In AI settings, select Ollama (local), keep the URL as `http://localhost:11434`, and use model `llava:7b`. Text-only questions work without a vision model. OpenAI mode requires an API key.
+The app supports a local Ollama model or the OpenAI API. Select the provider in AI settings. **Local Ollama does not need an API key.** Start Ollama, then install a vision model in Terminal with `ollama pull llava:7b`. In AI settings, select Ollama (local), keep the URL as `http://localhost:11434`, and use model `llava:7b`. Text-only questions work without a vision model. OpenAI mode requires an API key. Chat questions automatically search the web for current BSS information and pass relevant results to the selected model. Search uses DuckDuckGo and does not need a key; if search is unavailable, the companion tells the model to flag uncertainty.
 
 Screen access is opt-in. “Allow this session” lasts until the app closes; “Always allow” persists until screen access is stopped. In AI settings, choose a screen refresh rate from 1 to 120 FPS (default 30) and an AI coach interval from 5 seconds to 60 minutes (default 15 seconds). The capture rate is best-effort and depends on device performance. Screenshots are sent to the selected AI only for a question or an enabled AI coach check.
 
