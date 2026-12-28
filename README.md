@@ -16,7 +16,9 @@ The **Memory** control saves up to 12 recent chat turns locally and includes up 
 
 Screen access is opt-in. “Allow this session” lasts until the app closes; “Always allow” persists until screen access is stopped. In AI settings, choose a screen refresh rate from 1 to 120 FPS (default 30) and an AI coach interval from 5 seconds to 60 minutes (default 15 seconds). The capture rate is best-effort and depends on device performance. The selected provider receives the latest frame with a question or AI coach check.
 
-The optional Read Aloud button uses Windows' built-in speech engine offline. **Voice** turns continuous dictation on or off; it fills the question box without push-to-talk or automatic sending. Choose **Windows default** or a microphone in AI settings. Voice recognition uses a free Vosk model downloaded once (about 40 MB); audio is processed locally after that. Replies are kept short by default, and the chat keeps your current scroll position when a reply arrives. Gemini's Markdown, including bold and italic text, is formatted in the chat.
+The optional Read Aloud button uses Windows' built-in speech engine offline. **Voice** turns continuous dictation on or off; after a short pause in speech, it automatically sends the recognized words as a question. Choose **Windows default** or a microphone in AI settings. Voice recognition uses a free Vosk model downloaded once (about 40 MB); audio is processed locally after that. If the microphone or model fails to start, the app keeps Voice enabled, retries a few times, and shows the error instead of silently switching off. Replies are kept short by default, and the chat keeps your current scroll position when a reply arrives. Gemini's Markdown, including bold and italic text, is formatted in the chat.
+
+Chat memory is stored on this device and is shared across Ollama, OpenAI, and Gemini. Switching providers does not create separate memory. Turn **Memory** off to stop sending it or use **Clear memory** to delete it.
 
 ## Desktop buddy and themes
 
