@@ -68,7 +68,8 @@ class Setup(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Install " + APP_NAME)
-        self.geometry("540x390")
+        self.geometry("620x500")
+        self.minsize(620, 500)
         self.resizable(False, False)
         self.configure(bg="#111821")
         self.install_dir = INSTALL_DIR
@@ -86,9 +87,8 @@ class Setup(tk.Tk):
         tk.Button(path_row, text="Browse…", command=self.browse_install_dir, bg="#263545", fg="#f1f5fa", relief="flat", padx=10, pady=5).pack(side="right")
         self.desktop = tk.BooleanVar(value=True)
         tk.Checkbutton(card, text="Add a desktop shortcut", variable=self.desktop, bg="#1a2531", fg="#f1f5fa", activebackground="#1a2531", activeforeground="#f1f5fa", selectcolor="#263545").pack(anchor="w")
-        self.progress = ttk.Progressbar(self, mode="indeterminate", length=480)
-        self.progress.pack(padx=28, pady=(0, 7))
-        self.status = tk.Label(self, text="Ready to install", bg="#111821", fg="#a7b5c5", anchor="w")
+        self.progress = ttk.Progressbar(self, mode="indeterminate", length=560)
+        self.status = tk.Label(self, text="Ready to install — click Install to continue", bg="#111821", fg="#a7b5c5", anchor="w")
         self.status.pack(fill="x", padx=30)
         row = tk.Frame(self, bg="#111821")
         row.pack(fill="x", padx=28, pady=18)
@@ -113,6 +113,7 @@ class Setup(tk.Tk):
 
     def install(self):
         self.install_button.configure(state="disabled")
+        self.progress.pack(padx=28, pady=(10, 7))
         self.progress.start(10)
         self.status.configure(text="Installing…")
         self.update_idletasks()
