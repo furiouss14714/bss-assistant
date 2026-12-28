@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import tkinter as tk
 from html.parser import HTMLParser
 from tkinter import ttk, messagebox
@@ -17,6 +18,7 @@ from urllib.parse import urlencode
 
 import requests
 from PIL import ImageGrab, ImageTk
+from live_gemini import GeminiLiveScreen
 
 
 APP_NAME = "BSS AI Companion"
@@ -42,7 +44,7 @@ THEMES = {
 
 
 def load_settings():
-    defaults = {"provider": "Ollama (local)", "ollama_url": "http://localhost:11434", "ollama_model": "llava:7b", "openai_model": "gpt-4o-mini", "openai_key": "", "gemini_model": "gemini-3.5-flash-lite", "gemini_key": "", "screen_always_allow": False, "screen_fps": 30, "coach_interval_seconds": 15, "speech_enabled": False, "theme": "Midnight", "buddy_type": "Bee", "buddy_name": "Honey", "buddy_visible": True}
+    defaults = {"provider": "Ollama (local)", "ollama_url": "http://localhost:11434", "ollama_model": "llava:7b", "openai_model": "gpt-4o-mini", "openai_key": "", "gemini_model": "gemini-3.5-flash-lite", "gemini_live_model": "gemini-live-1", "gemini_key": "", "chat_memory_enabled": True, "chat_memory": [], "screen_always_allow": False, "screen_fps": 30, "coach_interval_seconds": 15, "speech_enabled": False, "theme": "Midnight", "buddy_type": "Bee", "buddy_name": "Honey", "buddy_visible": True}
     try:
         defaults.update(json.loads(SETTINGS_PATH.read_text(encoding="utf-8")))
     except Exception:
@@ -110,6 +112,10 @@ class Companion(tk.Tk):
         self.history = []
         self.screenshot = None
         self.preview_ref = None
+        self.live_streamer = None
+        self.live_streamer_key = ""
+        self.last_live_frame_at = 0.0
+        self.current_question = ""
         self.coach_active = False
         self.coach_inflight = False
         self.pending_coach = False
@@ -125,8 +131,10 @@ class Companion(tk.Tk):
         self.capture_active = bool(self.settings.get("screen_always_allow", False))
         self._set_palette(self.settings.get("theme", "Midnight"))
         self._build()
+        self.protocol("WM_DELETE_WINDOW", self.close_app)
         if self.capture_active:
             self.after(300, self._capture_tick)
+            self.after(350, self._sync_live_stream)
         else:
             self.after(400, self.permission_dialog)
         if self.settings.get("buddy_visible", True):
@@ -170,6 +178,10 @@ class Companion(tk.Tk):
         tk.Label(chat_header, text="CHAT", bg=PANEL, fg=MUTED, font=("Segoe UI", 9, "bold")).pack(side="left")
         self.voice_button = tk.Button(chat_header, text="Read aloud: " + ("On" if self.speech_enabled else "Off"), command=self.toggle_speech, bg=PANEL, fg=FG, relief="flat", padx=8, pady=3)
         self.voice_button.pack(side="right")
+        self.memory_button = tk.Button(chat_header, text="Memory: " + ("On" if self.settings.get("chat_memory_enabled", True) else "Off"), command=self.toggle_memory, bg=PANEL, fg=FG, relief="flat", padx=8, pady=3)
+        self.memory_button.pack(side="right", padx=(0, 6))
+        self.clear_memory_button = tk.Button(chat_header, text="Clear memory", command=self.clear_memory, bg=PANEL, fg=FG, relief="flat", padx=8, pady=3)
+        self.clear_memory_button.pack(side="right", padx=(0, 6))
         self.chat = tk.Text(right, bg="#0e131c", fg=FG, insertbackground=FG, relief="flat", wrap="word", padx=12, pady=10, font=("Segoe UI", 10), state="disabled")
         self.chat.pack(fill="both", expand=True, padx=12)
         self.chat.tag_configure("you", foreground=ACCENT, font=("Segoe UI", 10, "bold"))
@@ -428,15 +440,92 @@ class Companion(tk.Tk):
             pass
 
     def _append(self, who, text):
+        was_at_bottom = self.chat.yview()[1] >= 0.999
         self.chat.configure(state="normal")
         self.chat.insert("end", who + "\n", "ai" if who == "AI" else "you")
         self.chat.insert("end", text + "\n\n", "body")
-        self.chat.see("end")
+        if was_at_bottom:
+            self.chat.see("end")
         self.chat.configure(state="disabled")
+
+    def _save_settings(self):
+        try:
+            SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+            SETTINGS_PATH.write_text(json.dumps(self.settings, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+
+    def toggle_memory(self):
+        self.settings["chat_memory_enabled"] = not self.settings.get("chat_memory_enabled", True)
+        self.memory_button.configure(text="Memory: " + ("On" if self.settings["chat_memory_enabled"] else "Off"))
+        self._save_settings()
+        self.status.configure(text="Chat memory " + ("on · recent chat context is saved locally" if self.settings["chat_memory_enabled"] else "off · saved memory is not sent to the AI"))
+
+    def clear_memory(self):
+        if not self.settings.get("chat_memory"):
+            self.status.configure(text="Chat memory is already empty")
+            return
+        if messagebox.askyesno("Clear chat memory", "Clear the saved chat context on this device?", parent=self):
+            self.settings["chat_memory"] = []
+            self._save_settings()
+            self.status.configure(text="Saved chat memory cleared")
+
+    def _remember_turn(self, question, answer):
+        if not self.settings.get("chat_memory_enabled", True):
+            return
+        memory = self.settings.setdefault("chat_memory", [])
+        memory.append({"user": question[:600], "assistant": answer[:900]})
+        self.settings["chat_memory"] = memory[-12:]
+        self._save_settings()
+
+    def _memory_context(self):
+        if not self.settings.get("chat_memory_enabled", True):
+            return ""
+        turns = self.settings.get("chat_memory", [])[-6:]
+        if not turns:
+            return ""
+        lines = ["Relevant recent conversation memory (use it only when useful; the newest user message is the current request):"]
+        for turn in turns:
+            if isinstance(turn, dict):
+                lines.append("User: " + str(turn.get("user", ""))[:500])
+                lines.append("Assistant: " + str(turn.get("assistant", ""))[:700])
+        return "\n" + "\n".join(lines)
+
+    def _live_status(self, text):
+        try:
+            self.after(0, lambda: self.status.configure(text=text))
+        except tk.TclError:
+            pass
+
+    def _live_answer(self, answer, source):
+        try:
+            self.after(0, lambda: self._finish(answer, source))
+        except tk.TclError:
+            pass
+
+    def _sync_live_stream(self):
+        key = self.settings.get("gemini_key", "").strip()
+        should_stream = self.capture_active and self.settings.get("provider") == "Gemini API" and bool(key)
+        if should_stream:
+            if self.live_streamer is None or self.live_streamer.stopping.is_set() or self.live_streamer_key != key:
+                if self.live_streamer is not None:
+                    self.live_streamer.stop()
+                self.live_streamer = GeminiLiveScreen(key, self._live_status, self._live_answer)
+                self.live_streamer_key = key
+        elif self.live_streamer is not None:
+            self.live_streamer.stop()
+            self.live_streamer = None
+            self.live_streamer_key = ""
+
+    def close_app(self):
+        if self.live_streamer is not None:
+            self.live_streamer.stop()
+        self.destroy()
 
     def capture(self):
         if self.capture_active:
             self.capture_active = False
+            self._sync_live_stream()
             if self.capture_after_id is not None:
                 try:
                     self.after_cancel(self.capture_after_id)
@@ -519,11 +608,12 @@ class Companion(tk.Tk):
         win.transient(self)
         win.grab_set()
         tk.Label(win, text="Allow screen access?", bg=BG, fg=FG, font=("Segoe UI", 15, "bold")).pack(anchor="w", padx=20, pady=(18, 8))
-        tk.Label(win, text="The companion will keep a live view of the Roblox window while access is on. It sends a screenshot to the selected AI only when you click Ask AI. You can stop access any time.", bg=BG, fg=MUTED, wraplength=430, justify="left").pack(anchor="w", padx=20, pady=(0, 16))
+        tk.Label(win, text="The companion keeps a local live view while access is on. With Gemini API selected, it streams low-resolution screen frames to Gemini Live at up to 1 frame per second, including between questions, and this can use API quota. Other providers get the latest screen image with each request. You can stop screen access any time.", bg=BG, fg=MUTED, wraplength=430, justify="left").pack(anchor="w", padx=20, pady=(0, 16))
         buttons = tk.Frame(win, bg=BG)
         buttons.pack(fill="x", padx=20, pady=(0, 18))
         def allow(always=False):
             self.capture_active = True
+            self._sync_live_stream()
             if always:
                 self.settings["screen_always_allow"] = True
                 SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -570,6 +660,15 @@ class Companion(tk.Tk):
                 self.capture_after_id = self.after(1000, self._capture_tick)
                 return
             self.screenshot = ImageGrab.grab(bbox=(rect.left, rect.top, rect.right, rect.bottom), all_screens=True)
+            if self.live_streamer is not None:
+                now = time.monotonic()
+                if now - self.last_live_frame_at >= 1.0:
+                    live_frame = self.screenshot.copy()
+                    live_frame.thumbnail((1024, 768))
+                    live_buffer = io.BytesIO()
+                    live_frame.save(live_buffer, format="JPEG", quality=72)
+                    self.live_streamer.send_frame(live_buffer.getvalue())
+                    self.last_live_frame_at = now
             preview = self.screenshot.copy()
             preview.thumbnail((250, 390))
             self.preview_ref = ImageTk.PhotoImage(preview)
@@ -593,9 +692,10 @@ class Companion(tk.Tk):
             return
         self.entry.delete(0, "end")
         self._append("You", question)
+        self.current_question = question
         self.send.configure(state="disabled")
         self.status.configure(text="Thinking…")
-        image = self.screenshot.copy() if self.screenshot is not None and self.capture_active else None
+        image = self.screenshot.copy() if self.screenshot is not None and self.capture_active and self.live_streamer is None else None
         threading.Thread(target=self._request_ai, args=(question, image, "chat"), daemon=True).start()
 
     def _request_ai(self, question, image=None, source="chat"):
@@ -614,14 +714,23 @@ class Companion(tk.Tk):
                         search_context = "\n\nFresh web search results (use only when relevant; distinguish community advice from official game information):\n" + "\n".join(f"- {result['title']} — {result['snippet']} ({result['url']})" for result in results)
                 except Exception:
                     search_context = "\n\nWeb search was unavailable for this question. Be clear when relying on general knowledge and avoid inventing current details."
-            screenshot_instructions = "" if image is None else "\n\nSCREENSHOT INSTRUCTIONS: The attached image is a live screenshot of Roblox running Bee Swarm Simulator. Inspect the actual game screen before answering. Identify visible BSS elements such as the current field and its color/terrain, the player's avatar and position, bees, pollen meter/capacity, honey or stats panels, quest or NPC text, tokens, and any visible mobs or bosses (for example Tunnel Bear or King Beetle). Only report elements you can actually see; do not infer a boss is present from the question alone. If the screenshot is a crop, obscured, blurry, or does not show the relevant UI, state exactly what is missing. Start with one short sentence describing what is visible, then give actionable BSS advice grounded in those observations. Never describe Roblox as an unrelated game or mistake an app window for game content."
-            prompt = "You are a friendly, practical Bee Swarm Simulator (BSS) companion. BSS is the Roblox game Bee Swarm Simulator. Answer questions about BSS strategy, quests, fields, bugs, bees, items, and progression. Use the web search results below for current or specific facts, and include useful source links in your answer. Prefer reliable and game-specific sources; label community tips as community tips. " + screenshot_instructions + " If search results do not answer the question, say what is uncertain rather than making up details. Never claim to control the game. User: " + question + search_context
+            has_screen_context = image is not None or (self.capture_active and self.live_streamer is not None)
+            screenshot_instructions = "" if not has_screen_context else "\n\nSCREEN INSTRUCTIONS: Inspect the actual Roblox Bee Swarm Simulator screen or live stream. Identify only visible BSS elements such as the field, avatar, bees, pollen meter, quest text, tokens, and visible mobs. State when the relevant detail is not visible. Ground advice in the observed game state and never mistake the companion window for game content."
+            if image is None and self.live_streamer is not None:
+                screenshot_instructions = "\n\nSCREEN INSTRUCTIONS: A live stream of the Roblox Bee Swarm Simulator screen is being sent. Inspect the stream for the field, avatar, bees, pollen, quests, tokens, and visible mobs. State only details you can see, and say when something is not visible."
+            prompt = "You are a friendly, practical Bee Swarm Simulator companion. Answer BSS questions directly. Use relevant web results and include useful source links. " + screenshot_instructions + " Keep replies to 2 or 3 short sentences, about 60 words maximum, unless the user asks for more. State uncertainty when screen or search context is insufficient. Never claim to control Roblox. User: " + question + search_context + self._memory_context()
             encoded = None
             if image is not None:
                 image.thumbnail((1280, 1280))
                 buff = io.BytesIO()
                 image.save(buff, format="JPEG", quality=82)
                 encoded = base64.b64encode(buff.getvalue()).decode("ascii")
+            if self.settings.get("provider") == "Gemini API" and self.capture_active and self.live_streamer is not None:
+                if not self.live_streamer.ready.wait(15):
+                    raise RuntimeError("Gemini Live is still connecting. Check the Gemini key and try again shortly.")
+                if self.live_streamer.ask(prompt, source):
+                    return
+                raise RuntimeError("Gemini Live is busy. Wait for its current reply, then try again.")
             if self.settings["provider"] == "OpenAI API":
                 key = self.settings.get("openai_key", "").strip()
                 if not key:
@@ -629,7 +738,7 @@ class Companion(tk.Tk):
                 content = [{"type": "text", "text": prompt}]
                 if encoded:
                     content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + encoded}})
-                r = requests.post("https://api.openai.com/v1/chat/completions", headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"}, json={"model": self.settings.get("openai_model", "gpt-4o-mini"), "messages": [{"role": "user", "content": content}]}, timeout=90)
+                r = requests.post("https://api.openai.com/v1/chat/completions", headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"}, json={"model": self.settings.get("openai_model", "gpt-4o-mini"), "max_tokens": 400, "messages": [{"role": "user", "content": content}]}, timeout=90)
                 r.raise_for_status()
                 answer = r.json()["choices"][0]["message"]["content"]
             elif self.settings["provider"] == "Gemini API":
@@ -640,7 +749,7 @@ class Companion(tk.Tk):
                 if encoded:
                     parts.append({"inline_data": {"mime_type": "image/jpeg", "data": encoded}})
                 model = self.settings.get("gemini_model", "gemini-3.5-flash-lite").strip()
-                r = requests.post("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent", headers={"x-goog-api-key": key, "Content-Type": "application/json"}, json={"contents": [{"role": "user", "parts": parts}], "generationConfig": {"maxOutputTokens": 1200}}, timeout=90)
+                r = requests.post("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent", headers={"x-goog-api-key": key, "Content-Type": "application/json"}, json={"contents": [{"role": "user", "parts": parts}], "generationConfig": {"maxOutputTokens": 400}}, timeout=90)
                 r.raise_for_status()
                 candidates = r.json().get("candidates", [])
                 answer = "".join(part.get("text", "") for part in candidates[0].get("content", {}).get("parts", [])) if candidates else "Gemini did not return an answer. Try again or check the key and model in AI settings."
@@ -649,7 +758,7 @@ class Companion(tk.Tk):
                 msg = {"role": "user", "content": prompt}
                 if encoded:
                     msg["images"] = [encoded]
-                r = requests.post(base + "/api/chat", json={"model": self.settings.get("ollama_model", "llava:7b"), "stream": False, "messages": [msg]}, timeout=180)
+                r = requests.post(base + "/api/chat", json={"model": self.settings.get("ollama_model", "llava:7b"), "stream": False, "options": {"num_predict": 400}, "messages": [msg]}, timeout=180)
                 r.raise_for_status()
                 answer = r.json()["message"]["content"]
         except requests.exceptions.ConnectionError:
@@ -669,6 +778,7 @@ class Companion(tk.Tk):
             self._speak(answer)
         else:
             self._append("AI", answer)
+            self._remember_turn(self.current_question, answer)
             self.send.configure(state="normal")
             self._speak(answer)
         self.status.configure(text=(f"AI coach on · next check in {self._coach_interval_seconds()} seconds" if self.coach_active else "Ready · " + ("screen access on" if self.capture_active else "text questions work without screen access")))
@@ -702,7 +812,7 @@ class Companion(tk.Tk):
                 w = tk.Entry(win, textvariable=v, width=38, bg=PANEL, fg=FG, insertbackground=FG, relief="flat", show="•" if key in ("openai_key", "gemini_key") else "")
             w.grid(row=i, column=1, padx=14, pady=8)
             vals[key] = v
-        tk.Label(win, text="Gemini default: gemini-3.5-flash-lite (fast, efficient, and supports screenshots). Get a key at aistudio.google.com/apikey. Ollama local uses no API key. Read aloud uses Windows speech offline. Screen refresh: 1–120 FPS; coach interval: 5–3600 seconds.", bg=BG, fg=MUTED, wraplength=470, justify="left").grid(row=len(rows), column=0, columnspan=2, sticky="w", padx=14, pady=8)
+        tk.Label(win, text="Gemini default: gemini-3.5-flash-lite. While Gemini and screen access are on, Gemini Live streams up to 1 frame/second and may use API quota. Get a Gemini key at aistudio.google.com/apikey. Ollama local uses no API key. Recent chat memory stays local and can be cleared. Screen refresh: 1–120 FPS; coach interval: 5–3600 seconds.", bg=BG, fg=MUTED, wraplength=470, justify="left").grid(row=len(rows), column=0, columnspan=2, sticky="w", padx=14, pady=8)
         def save():
             try:
                 new_fps = max(1, min(120, int(vals["screen_fps"].get())))
@@ -724,6 +834,7 @@ class Companion(tk.Tk):
             style.configure("TCombobox", fieldbackground=PANEL, background=PANEL, foreground=FG, arrowcolor=FG)
             SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
             SETTINGS_PATH.write_text(json.dumps(self.settings, indent=2), encoding="utf-8")
+            self._sync_live_stream()
             win.destroy()
             if self.capture_active:
                 if self.capture_after_id is not None:
