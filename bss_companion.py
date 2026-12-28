@@ -10,8 +10,10 @@ import sys
 import tempfile
 import threading
 import tkinter as tk
+from html.parser import HTMLParser
 from tkinter import ttk, messagebox
 from pathlib import Path
+from urllib.parse import urlencode
 
 import requests
 from PIL import ImageGrab, ImageTk
@@ -46,6 +48,42 @@ def load_settings():
     except Exception:
         pass
     return defaults
+
+
+class SearchResultParser(HTMLParser):
+    """Collect a few public DuckDuckGo HTML result titles, links, and snippets."""
+    def __init__(self):
+        super().__init__()
+        self.results = []
+        self.current = None
+        self.mode = None
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        classes = attrs.get("class", "").split()
+        if tag == "a" and "result__a" in classes:
+            self.finish_result()
+            self.current = {"title": "", "url": attrs.get("href", "")}
+            self.mode = "title"
+        elif self.current is not None and "result__snippet" in classes:
+            self.mode = "snippet"
+
+    def handle_data(self, data):
+        if self.current is not None and self.mode in ("title", "snippet"):
+            self.current[self.mode] += data
+
+    def handle_endtag(self, tag):
+        if tag == "a" and self.mode == "title" and self.current is not None:
+            self.mode = None
+        elif tag == "a" and self.mode == "snippet" and self.current is not None:
+            self.mode = None
+
+    def finish_result(self):
+        if self.current is not None:
+            if self.current["title"].strip() and self.current["url"].startswith("http"):
+                self.results.append({key: value.strip() for key, value in self.current.items()})
+            self.current = None
+            self.mode = None
 
 
 def app_version():
@@ -562,7 +600,21 @@ class Companion(tk.Tk):
 
     def _request_ai(self, question, image=None, source="chat"):
         try:
-            prompt = "You are a friendly, practical Bee Swarm Simulator companion. Answer questions about BSS strategy, quests, fields, bugs, bees, items, and progression. If a game screenshot is attached, use it for context and say when something is unclear instead of guessing. If no screenshot is attached, answer from general BSS knowledge and mention uncertainty when details may have changed. Never claim to control the game. User: " + question
+            search_context = ""
+            if source == "chat":
+                try:
+                    search_url = "https://html.duckduckgo.com/html/?" + urlencode({"q": "Bee Swarm Simulator Roblox " + question})
+                    search_response = requests.get(search_url, headers={"User-Agent": "Mozilla/5.0 BSSAICompanion/1.0"}, timeout=12)
+                    search_response.raise_for_status()
+                    parser = SearchResultParser()
+                    parser.feed(search_response.text)
+                    parser.finish_result()
+                    results = parser.results[:5]
+                    if results:
+                        search_context = "\n\nFresh web search results (use only when relevant; distinguish community advice from official game information):\n" + "\n".join(f"- {result['title']} — {result['snippet']} ({result['url']})" for result in results)
+                except Exception:
+                    search_context = "\n\nWeb search was unavailable for this question. Be clear when relying on general knowledge and avoid inventing current details."
+            prompt = "You are a friendly, practical Bee Swarm Simulator (BSS) companion. You know BSS is the Roblox game Bee Swarm Simulator. Answer questions about BSS strategy, quests, fields, bugs, bees, items, and progression. Use the web search results below for current or specific facts, and include useful source links in your answer. Prefer reliable and game-specific sources; label community tips as community tips. If a game screenshot is attached, use it for context and say when something is unclear instead of guessing. If search results do not answer the question, say what is uncertain rather than making up details. Never claim to control the game. User: " + question + search_context
             encoded = None
             if image is not None:
                 image.thumbnail((1280, 1280))
