@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,7 @@ from urllib.parse import urlencode
 import requests
 from PIL import ImageGrab, ImageTk
 from live_gemini import GeminiLiveScreen
+from windows_speech import WindowsSpeechListener, list_audio_devices
 
 
 APP_NAME = "BSS AI Companion"
@@ -44,7 +46,7 @@ THEMES = {
 
 
 def load_settings():
-    defaults = {"provider": "Ollama (local)", "ollama_url": "http://localhost:11434", "ollama_model": "llava:7b", "openai_model": "gpt-4o-mini", "openai_key": "", "gemini_model": "gemini-3.5-flash-lite", "gemini_live_model": "gemini-live-1", "gemini_key": "", "chat_memory_enabled": True, "chat_memory": [], "screen_always_allow": False, "screen_fps": 30, "coach_interval_seconds": 15, "speech_enabled": False, "theme": "Midnight", "buddy_type": "Bee", "buddy_name": "Honey", "buddy_visible": True}
+    defaults = {"provider": "Ollama (local)", "ollama_url": "http://localhost:11434", "ollama_model": "llava:7b", "openai_model": "gpt-4o-mini", "openai_key": "", "gemini_model": "gemini-3.5-flash-lite", "gemini_live_model": "gemini-live-1", "gemini_key": "", "chat_memory_enabled": True, "chat_memory": [], "speech_input_enabled": False, "speech_input_device": "", "screen_always_allow": False, "screen_fps": 30, "coach_interval_seconds": 15, "speech_enabled": False, "theme": "Midnight", "buddy_type": "Bee", "buddy_name": "Honey", "buddy_visible": True}
     try:
         defaults.update(json.loads(SETTINGS_PATH.read_text(encoding="utf-8")))
     except Exception:
@@ -122,6 +124,8 @@ class Companion(tk.Tk):
         self.capture_after_id = None
         self.coach_after_id = None
         self.speech_enabled = bool(self.settings.get("speech_enabled", False))
+        self.speech_input_enabled = bool(self.settings.get("speech_input_enabled", False))
+        self.speech_listener = None
         self.speech_lock = threading.Lock()
         self.buddy_window = None
         self.buddy_canvas = None
@@ -132,6 +136,8 @@ class Companion(tk.Tk):
         self._set_palette(self.settings.get("theme", "Midnight"))
         self._build()
         self.protocol("WM_DELETE_WINDOW", self.close_app)
+        if self.speech_input_enabled:
+            self.after(500, self._start_speech_listener)
         if self.capture_active:
             self.after(300, self._capture_tick)
             self.after(350, self._sync_live_stream)
@@ -178,6 +184,8 @@ class Companion(tk.Tk):
         tk.Label(chat_header, text="CHAT", bg=PANEL, fg=MUTED, font=("Segoe UI", 9, "bold")).pack(side="left")
         self.voice_button = tk.Button(chat_header, text="Read aloud: " + ("On" if self.speech_enabled else "Off"), command=self.toggle_speech, bg=PANEL, fg=FG, relief="flat", padx=8, pady=3)
         self.voice_button.pack(side="right")
+        self.speech_input_button = tk.Button(chat_header, text="Voice: " + ("On" if self.speech_input_enabled else "Off"), command=self.toggle_speech_input, bg=PANEL, fg=FG, relief="flat", padx=8, pady=3)
+        self.speech_input_button.pack(side="right", padx=(0, 6))
         self.memory_button = tk.Button(chat_header, text="Memory: " + ("On" if self.settings.get("chat_memory_enabled", True) else "Off"), command=self.toggle_memory, bg=PANEL, fg=FG, relief="flat", padx=8, pady=3)
         self.memory_button.pack(side="right", padx=(0, 6))
         self.clear_memory_button = tk.Button(chat_header, text="Clear memory", command=self.clear_memory, bg=PANEL, fg=FG, relief="flat", padx=8, pady=3)
@@ -187,6 +195,11 @@ class Companion(tk.Tk):
         self.chat.tag_configure("you", foreground=ACCENT, font=("Segoe UI", 10, "bold"))
         self.chat.tag_configure("ai", foreground="#8bc7ff", font=("Segoe UI", 10, "bold"))
         self.chat.tag_configure("body", foreground=FG, spacing3=9)
+        self.chat.tag_configure("md_bold", foreground=FG, font=("Segoe UI", 10, "bold"))
+        self.chat.tag_configure("md_italic", foreground=FG, font=("Segoe UI", 10, "italic"))
+        self.chat.tag_configure("md_code", foreground="#c6f0dc", background="#202a35", font=("Consolas", 9))
+        self.chat.tag_configure("md_heading", foreground=ACCENT, font=("Segoe UI", 11, "bold"), spacing1=5, spacing3=3)
+        self.chat.tag_configure("md_strike", foreground=MUTED, overstrike=True)
         self._append("AI", "Ask anything about BSS, with or without screen access. Turn on AI coach for automatic suggestions from your live game screen.")
         entryrow = tk.Frame(right, bg=PANEL)
         entryrow.pack(fill="x", padx=12, pady=12)
@@ -407,6 +420,66 @@ class Companion(tk.Tk):
         if self.speech_enabled and text:
             threading.Thread(target=self._speak_worker, args=(text,), daemon=True).start()
 
+    def toggle_speech_input(self):
+        self.speech_input_enabled = not self.speech_input_enabled
+        self.settings["speech_input_enabled"] = self.speech_input_enabled
+        self.speech_input_button.configure(text="Voice: " + ("On" if self.speech_input_enabled else "Off"))
+        self._save_settings()
+        if self.speech_input_enabled:
+            self._start_speech_listener()
+        elif self.speech_listener is not None:
+            self.speech_listener.stop()
+            self.speech_listener = None
+            self.status.configure(text="Voice input off · microphone is not being listened to")
+
+    def _start_speech_listener(self):
+        if not self.speech_input_enabled or self.speech_listener is not None:
+            return
+        self.speech_listener = WindowsSpeechListener(
+            self.settings.get("speech_input_device", ""),
+            Path(os.getenv("APPDATA", str(Path.home()))) / "BSS AI Companion" / "speech-models",
+            self._speech_text,
+            self._speech_status,
+            self._speech_error,
+        )
+
+    def _speech_status(self, text):
+        try:
+            self.after(0, lambda: self.status.configure(text=text))
+        except tk.TclError:
+            pass
+
+    def _speech_text(self, phrase):
+        try:
+            self.after(0, lambda: self._insert_dictation(phrase))
+        except tk.TclError:
+            pass
+
+    def _insert_dictation(self, phrase):
+        phrase = phrase.strip()
+        if not phrase:
+            return
+        current = self.entry.get()
+        if current and not current[-1].isspace():
+            self.entry.insert("end", " ")
+        self.entry.insert("end", phrase)
+        self.entry.icursor("end")
+        self.status.configure(text="Voice input added text · edit it or click Ask AI")
+
+    def _speech_error(self, error):
+        try:
+            self.after(0, lambda: self._speech_failed(error))
+        except tk.TclError:
+            pass
+
+    def _speech_failed(self, error):
+        self.speech_input_enabled = False
+        self.settings["speech_input_enabled"] = False
+        self.speech_listener = None
+        self.speech_input_button.configure(text="Voice: Off")
+        self._save_settings()
+        self.status.configure(text="Offline voice input stopped · " + error[:180])
+
     def _speak_worker(self, text):
         try:
             import pythoncom
@@ -436,6 +509,9 @@ class Companion(tk.Tk):
             if widget is self.chat:
                 widget.tag_configure("you", foreground=new["accent"])
                 widget.tag_configure("body", foreground=new["text"])
+                widget.tag_configure("md_bold", foreground=new["text"])
+                widget.tag_configure("md_italic", foreground=new["text"])
+                widget.tag_configure("md_heading", foreground=new["accent"])
         except (AttributeError, tk.TclError):
             pass
 
@@ -443,10 +519,40 @@ class Companion(tk.Tk):
         was_at_bottom = self.chat.yview()[1] >= 0.999
         self.chat.configure(state="normal")
         self.chat.insert("end", who + "\n", "ai" if who == "AI" else "you")
-        self.chat.insert("end", text + "\n\n", "body")
+        self._insert_markdown(text)
+        self.chat.insert("end", "\n\n", "body")
         if was_at_bottom:
             self.chat.see("end")
         self.chat.configure(state="disabled")
+
+    def _insert_markdown(self, text):
+        inline = re.compile(r"(\*\*.+?\*\*|__.+?__|~~.+?~~|`[^`]+`|\*[^*\n]+\*|_[^_\n]+_)")
+        for line in str(text).splitlines() or [""]:
+            heading = re.match(r"^\s{0,3}(#{1,4})\s+(.*)$", line)
+            if heading:
+                self.chat.insert("end", heading.group(2) + "\n", "md_heading")
+                continue
+            bullet = re.match(r"^(\s*)[-*+]\s+(.*)$", line)
+            if bullet:
+                self.chat.insert("end", bullet.group(1) + "• ", "body")
+                line = bullet.group(2)
+            cursor = 0
+            for match in inline.finditer(line):
+                if match.start() > cursor:
+                    self.chat.insert("end", line[cursor:match.start()], "body")
+                token = match.group(0)
+                if token.startswith("**") or token.startswith("__"):
+                    self.chat.insert("end", token[2:-2], "md_bold")
+                elif token.startswith("~~"):
+                    self.chat.insert("end", token[2:-2], "md_strike")
+                elif token.startswith("`"):
+                    self.chat.insert("end", token[1:-1], "md_code")
+                else:
+                    self.chat.insert("end", token[1:-1], "md_italic")
+                cursor = match.end()
+            if cursor < len(line):
+                self.chat.insert("end", line[cursor:], "body")
+            self.chat.insert("end", "\n", "body")
 
     def _save_settings(self):
         try:
@@ -520,6 +626,8 @@ class Companion(tk.Tk):
     def close_app(self):
         if self.live_streamer is not None:
             self.live_streamer.stop()
+        if self.speech_listener is not None:
+            self.speech_listener.stop()
         self.destroy()
 
     def capture(self):
@@ -791,12 +899,18 @@ class Companion(tk.Tk):
         win.transient(self)
         win.grab_set()
         vals = {}
-        rows = [("provider", "AI provider", self.settings["provider"]), ("ollama_url", "Ollama URL", self.settings["ollama_url"]), ("ollama_model", "Ollama model", self.settings["ollama_model"]), ("openai_model", "OpenAI model", self.settings["openai_model"]), ("openai_key", "OpenAI API key", self.settings["openai_key"]), ("gemini_model", "Gemini model", self.settings.get("gemini_model", "gemini-3.5-flash-lite")), ("gemini_key", "Gemini API key", self.settings.get("gemini_key", "")), ("screen_fps", "Screen refresh (FPS)", self.settings.get("screen_fps", 30)), ("coach_interval_seconds", "AI coach interval (seconds)", self.settings.get("coach_interval_seconds", 15)), ("theme", "Theme", self.settings.get("theme", "Midnight")), ("buddy_type", "Buddy", self.settings.get("buddy_type", "Bee")), ("buddy_name", "Buddy name", self.settings.get("buddy_name", "Honey"))]
+        audio_devices = list_audio_devices()
+        device_labels = {label: device_id for label, device_id in audio_devices}
+        selected_device = next((label for label, device_id in audio_devices if device_id == self.settings.get("speech_input_device", "")), "Windows default")
+        rows = [("provider", "AI provider", self.settings["provider"]), ("ollama_url", "Ollama URL", self.settings["ollama_url"]), ("ollama_model", "Ollama model", self.settings["ollama_model"]), ("openai_model", "OpenAI model", self.settings["openai_model"]), ("openai_key", "OpenAI API key", self.settings["openai_key"]), ("gemini_model", "Gemini model", self.settings.get("gemini_model", "gemini-3.5-flash-lite")), ("gemini_key", "Gemini API key", self.settings.get("gemini_key", "")), ("speech_input_device", "Voice input device", selected_device), ("screen_fps", "Screen refresh (FPS)", self.settings.get("screen_fps", 30)), ("coach_interval_seconds", "AI coach interval (seconds)", self.settings.get("coach_interval_seconds", 15)), ("theme", "Theme", self.settings.get("theme", "Midnight")), ("buddy_type", "Buddy", self.settings.get("buddy_type", "Bee")), ("buddy_name", "Buddy name", self.settings.get("buddy_name", "Honey"))]
         for i, (key, label, value) in enumerate(rows):
             tk.Label(win, text=label, bg=BG, fg=FG).grid(row=i, column=0, sticky="w", padx=14, pady=8)
             if key == "provider":
                 v = tk.StringVar(value=value)
                 w = ttk.Combobox(win, textvariable=v, values=["Ollama (local)", "OpenAI API", "Gemini API"], state="readonly", width=34)
+            elif key == "speech_input_device":
+                v = tk.StringVar(value=value)
+                w = ttk.Combobox(win, textvariable=v, values=list(device_labels), state="readonly", width=34)
             elif key == "theme":
                 v = tk.StringVar(value=value)
                 w = ttk.Combobox(win, textvariable=v, values=list(THEMES), state="readonly", width=34)
@@ -812,7 +926,7 @@ class Companion(tk.Tk):
                 w = tk.Entry(win, textvariable=v, width=38, bg=PANEL, fg=FG, insertbackground=FG, relief="flat", show="•" if key in ("openai_key", "gemini_key") else "")
             w.grid(row=i, column=1, padx=14, pady=8)
             vals[key] = v
-        tk.Label(win, text="Gemini default: gemini-3.5-flash-lite. While Gemini and screen access are on, Gemini Live streams up to 1 frame/second and may use API quota. Get a Gemini key at aistudio.google.com/apikey. Ollama local uses no API key. Recent chat memory stays local and can be cleared. Screen refresh: 1–120 FPS; coach interval: 5–3600 seconds.", bg=BG, fg=MUTED, wraplength=470, justify="left").grid(row=len(rows), column=0, columnspan=2, sticky="w", padx=14, pady=8)
+        tk.Label(win, text="Voice input listens continuously when Voice is On and fills the question box without auto-sending. Choose Windows default or a microphone. First use downloads a free 40 MB speech model; recognition then runs locally. Gemini Live streams up to 1 frame/second while Gemini and screen access are on and may use API quota. Recent chat memory stays local and can be cleared.", bg=BG, fg=MUTED, wraplength=470, justify="left").grid(row=len(rows), column=0, columnspan=2, sticky="w", padx=14, pady=8)
         def save():
             try:
                 new_fps = max(1, min(120, int(vals["screen_fps"].get())))
@@ -821,7 +935,9 @@ class Companion(tk.Tk):
                 messagebox.showerror("Invalid interval", "Screen refresh must be 1–120 FPS and AI coach interval must be 5–3600 seconds.", parent=win)
                 return
             old_palette = self.palette.copy()
-            self.settings.update({key: var.get().strip() for key, var in vals.items() if key not in ("screen_fps", "coach_interval_seconds")})
+            old_speech_device = self.settings.get("speech_input_device", "")
+            self.settings.update({key: var.get().strip() for key, var in vals.items() if key not in ("screen_fps", "coach_interval_seconds", "speech_input_device")})
+            self.settings["speech_input_device"] = device_labels.get(vals["speech_input_device"].get(), "")
             self.settings["screen_fps"] = new_fps
             self.settings["coach_interval_seconds"] = new_coach_interval
             self._set_palette(self.settings.get("theme", "Midnight"))
@@ -835,6 +951,11 @@ class Companion(tk.Tk):
             SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
             SETTINGS_PATH.write_text(json.dumps(self.settings, indent=2), encoding="utf-8")
             self._sync_live_stream()
+            if self.speech_input_enabled and old_speech_device != self.settings["speech_input_device"]:
+                if self.speech_listener is not None:
+                    self.speech_listener.stop()
+                    self.speech_listener = None
+                self.after(250, self._start_speech_listener)
             win.destroy()
             if self.capture_active:
                 if self.capture_after_id is not None:
