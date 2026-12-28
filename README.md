@@ -4,7 +4,7 @@ A Windows desktop companion for Bee Swarm Simulator. It can answer BSS questions
 
 ## Install
 
-Download and run **BSS AI Companion Setup.exe** from a GitHub Release. The installer is per-user and does not need administrator access. It creates Start Menu and optional desktop shortcuts, and adds an uninstall entry.
+Download and run **BSS AI Companion Setup.exe** from a GitHub Release. The installer is per-user and does not need administrator access. Type an install folder or click **Browse…** to choose one. It creates Start Menu and optional desktop shortcuts, and adds an uninstall entry.
 
 ## AI setup
 
@@ -25,7 +25,7 @@ The two executables are written to `dist\`.
 
 ## GitHub releases
 
-The packaged app checks the latest GitHub Release when it starts. New installers download in the background; the companion applies the update and relaunches. It verifies the installer's SHA-256 digest when GitHub provides one.
+The packaged app checks the latest GitHub Release when it starts. New installers download in the background; the companion applies the update to the selected install folder and relaunches. It verifies the installer's SHA-256 digest when GitHub provides one.
 
 To publish a new version, update `version.txt`, commit, and push it to `main`. The included GitHub Actions workflow builds and publishes that version. Source changes alone do not publish a release.
 
